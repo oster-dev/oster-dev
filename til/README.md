@@ -7,6 +7,130 @@ TIL Started: April 13, 2026
 
 ---
 
+## November 29, 2026
+
+**FeatureForge | ADR-017 Step 5: approx_distinct from the Sketch to the Serving**
+
+Yesterday ended with `last_k` in Spark, Flink, the stores and the history. Today was the last operator of ADR-017, `approx_distinct`, and it differs from the rest in one way: two engines have to agree on an estimate. An exact count is the same everywhere, but a sketch is only the same if both engines run the same function on the same hashes. I wrote the decision first (#153), then delivered the operator layer by layer: the function, the Spark backfill, the Flink job, the online parser, and last the tests for the history and the serving. Seven PRs merged, each one green on its own.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #152 | `eaa7cf7` | feat(serving): serve last_k as a list and refuse a list default (ADR-017) |
+| #153 | `00ecaf8` | docs(adr): decide the sketch of approx_distinct (ADR-017) |
+| #154 | `da9db2c` | feat(spec): add the k-minimum-values sketch for approx_distinct (ADR-017) |
+| #155 | `b78956c` | feat(spec): compute approx_distinct in the Spark backfill (ADR-017) |
+| #156 | `50963d0` | feat(spec): compute approx_distinct in the Flink job (ADR-017) |
+| #157 | `8fb9506` | feat(streaming): accept approx_distinct in the record parser (ADR-017) |
+| #158 | `45e27a9` | test: prove approx_distinct through the history and the serving (ADR-017) |
+
+**Feature | last_k in the Serving (#152)**
+
+- Closed the open item of yesterday: the serving entry serves a `last_k` as a list, and a `default_value` fallback cannot name a `last_k`, because a default is a number.
+- The tests read a record through the Redis reader: the list is served, a stale entry keeps its list, and a corrupt list fails only its own entry with a `backend_error`.
+- This also resolved the guard from #150 that turned a record with a list into a backend error.
+
+**Design | The Sketch of approx_distinct (#153)**
+
+- ADR-017 had left `approx_distinct` open with one question: which sketch, and which error. I decided it in an addendum before writing code.
+- A HyperLogLog estimate depends on the order of the updates and on the partitioning in Spark. A k-minimum-values sketch does not: it keeps the K smallest hashes of the distinct values, so adding in any order and merging in any grouping give the same set.
+- K is 1024. Below K hashes the estimate is exact, and from K on it is `(K - 1) * 2^64 // h`, where `h` is the largest hash kept. The standard error is `1 / sqrt(K - 2)`, about 3.1 %, and a test bound of three standard errors is 9.4 %.
+- The hash is 64 bits, taken over a type tag and the value, so the string `"10"` and the integer 10 differ. A boolean is refused. The field must be a string or an integer.
+- The value is the integer estimate, a plain number in the record, the history and the serving entry. The policy is `window_replace`. The estimate may exceed the events seen by the error of the sketch, so the parser does not compare them.
+- The Spark backfill is a batch and may hold the exact set of values, then apply the same function. Training equals served exactly, instead of an exact count offline and an estimate online.
+- State: a sketch holds up to K hashes per window and key, and an event falls into every window of its slide. The state gets measured before a 24 h window with a 1 min slide uses it. K is a constant, not a spec field, until a use case asks for another one.
+- Order of the pull requests: the function, the Spark backfill, the Flink job, the online path.
+
+**Feature | The Sketch Function (#154)**
+
+- `featureforge.spec.kmv`: `value_hash`, `add`, `merge`, `sketch_of`, `estimate` and `distinct_estimate`. It uses integers only, so no float can differ between engines.
+- 59 tests, among them properties: order does not matter, adding one value at a time gives the sketch of the set, and merge is commutative, associative and idempotent and gives the sketch of the union.
+- Pinned the estimates so every engine can be compared with them later: 5,000 strings give 5114, 5,000 integers 5181 and 20,000 integers 20233. Below K the engines equal the reference, and above K a test checks the estimate against the exact count within 9.4 %.
+- Five mutations made the tests fail: K instead of K - 1 in the estimate, a sketch of exactly K hashes counted as exact, a string and an integer with the same digits hashing alike, a merge that keeps duplicates, and an add that keeps one hash too many.
+- One test was too weak. It added a value to a full sketch and assumed the value would be dropped or kept. I rewrote it to search for a value whose hash is larger than the largest and one whose hash is smaller than the smallest, so both branches are tested for a reason.
+- The one change no test can see is the early return when a hash is larger than the largest. It returns the same sketch as the slow path, so it is only a shortcut.
+- Unit suite: 1,416 tests (1,357 before).
+
+**Feature | approx_distinct in the Spark Backfill (#155)**
+
+- Spark collects the exact set of the matching values with `collect_set` (a null drops out) and a Python UDF applies `distinct_estimate`. A group without a match collects nothing and gives 0, like `count`.
+- The UDF imports `featureforge` in its own worker process, and I expected to need `PYSPARK_PYTHON`. It was not needed: the local session uses the active venv.
+- A new spec rule: the field of an `approx_distinct` must be a string or an integer in the event contract, under every policy. A `Literal` or a datetime is refused.
+- Tests: 12 hand-calculated observations on the golden events, 8 on events with repeated values and a `skip` that the filter must not count (equal to the exact reference below K), and 5,000 distinct values that return the pinned 5114 and not the exact 5,000. The golden events all have `content000001`, so they only pin "the distinct count is not the event count" and the empty window. The repeated values carry the real test.
+- Six mutations made the tests fail: an exact count in the UDF, values collected from every event, the filter ignored, both window bounds moved, and the field-type rule inverted. Replacing `collect_set` with `collect_list` changes nothing, because the function deduplicates by hash, so that is an equivalent mutant and not a gap.
+- The Spark backfill supports every operator of the spec language now, so two tests that used `approx_distinct` as the unsupported example empty `_SUPPORTED_OPS` with `monkeypatch`.
+- Unit suite: 1,449 tests (+33).
+
+**Feature | approx_distinct in the Flink Job (#156)**
+
+- The plan gives the sketch one slot (a sorted tuple of at most K hashes, `()` when empty), `merge` merges two sketches and the value is the integer estimate.
+- `accumulate` read every value with `int(...)`, which would have crashed on `content_id`. The branch for `approx_distinct` comes before that line and hands the raw value to the sketch.
+- `buffered` is true for `approx_distinct` as well, so the job keeps the accumulator as a pickled byte array, like `last_k`. `jobs/feature_from_spec.py` needed no change. I had worried that the Dockerfile copies files one by one and would miss `kmv.py`, but it copies `src/` as a whole, and the import check at the end of the build covers it.
+- 12 unit tests: slot layout, repeated values count once, a skip is not counted, the empty window, the pinned estimate 5114 equal to the Spark backfill, merge of halves and of overlapping halves, order, the plain integer in the record, and an integer field hashed as an integer.
+- Integration: a new case with 9 events (repeated values, a skip, three users), 247 emitted windows, each compared with the exact reference and with a hand-written one, and 15 windows calculated by hand. I checked the hand table against the reference before starting Docker, so a mistake in my table would not cost a three-minute run. The last event sits at 11:05:30, not on a minute, so the last window is unambiguous.
+- All 7 integration cases passed on the rebuilt image (3 min 11 s), so the jobs without a sketch are unchanged. Five mutations failed the unit tests.
+- Measured the state before it ships, as ADR-017 requires. A full sketch is K = 1024 hashes, 10.8 KB pickled per window and key:
+
+| Window / slide | 10 distinct values | Full sketch |
+|---|---|---|
+| 1 h / 1 min | 7 KB per key | 0.6 MB per key |
+| 24 h / 1 min | 0.2 MB per key | 14.8 MB per key |
+| 24 h / 5 min | 0.04 MB per key | 3.0 MB per key |
+
+- An `add` into a full sketch took 1.2 microseconds, but only for a value above the largest hash. That path returns early, and an `add` that changes the sketch was not measured. The ADR now says: prefer a slide of 5 min or more for a 24 h window.
+- Unit suite: 1,461 tests (+12), integration tests deselected 173.
+
+**Feature | approx_distinct in the Record Parser (#157)**
+
+- The online path needed one change: `counter_names` allows `approx_distinct`. A `git grep` for `Op.` in `streaming` and `serving` found nothing else, so the stores, the history and the serving do not know an operator.
+- The estimate goes through the path of every counter: a non-negative integer, no bool, float, string or null. The check against the events seen applies only to names of a `count`, so the estimate is not compared with them, as the ADR requires. A test pins both sides, so nobody "fixes" it: an estimate above the events seen is accepted, and a count above them is refused.
+- Probed the spec model: it refuses `approx_distinct` under `componentwise_monotonic` and under `append_only`, so the parser only ever meets it under `window_replace`.
+- The end-to-end test (events, the validation job, the generic Flink job, the materializer, the Redis store) is generated from the min/max test by exact replacements, and the final value of three users equals the spec reference. It passed in 10 s.
+- Three mutations made the unit tests fail: the parser refuses the operator again, the estimate is compared with the events seen, and a negative estimate is accepted.
+- Unit suite: 1,472 tests (+11), integration tests deselected 174. Documents updated: STATUS no longer says the error bound is undefined.
+
+**Testing | The History and the Serving (#158)**
+
+- A tests-only PR with no change to the source, because the history and the serving were not touched and had no test for the operator.
+- History, 6 tests: the estimate is a required `long` next to `events_seen`, the update id follows it, an append stores it and is idempotent, an estimate above the events seen is stored as it is, and `published_as_of` returns the version with the most events seen in both append orders.
+- Serving, 5 tests: the estimate is served as a plain `int`, also above the events seen, a stale entry keeps it, an estimate of 0 is a value, and an invalid estimate fails only its own entry.
+- All 11 passed on the unchanged source, so the history and the serving carry the estimate without a change.
+- Unit suite: 1,483 tests (+11).
+
+**Testing | What Moved Today**
+
+- Unit suite: 1,357 tests before the sketch and 1,483 after #158 (+126). Integration tests deselected: 172 to 174 (the Flink case and the Redis end-to-end test).
+- Every layer got mutations that make its tests fail, and the files were restored each time (the full suite was green after each restore). Two changes could not fail a test, and I wrote them down instead of inventing a test: the early return of `add` and `collect_list`.
+- All PR checks green, and the merge commit of #151 from yesterday finished green too (7/7).
+
+**Debugging | What Went Wrong on the Way**
+
+- My probe of the update policy used a wrong enum name (`componentwise_monotone`, the real one is `componentwise_monotonic`). The refusal came from the typo and said nothing about the rule. I ran it again with the right name.
+- My generated end-to-end test stopped on an assertion: I had counted six occurrences of a name, and there were five. The check made the script write nothing.
+- `make check` found a third test that asserted the old message of the parser ("only count, sum, min, max and last_k ... got avg"). The same lesson as yesterday: assert on the rejected name, not on the list of supported operators.
+- Two tests used `approx_distinct` as the unsupported operator, and a test in the Flink plan did too. With every operator supported, they empty the set with `monkeypatch`.
+- The shared golden events cannot tell the distinct count from the event count (all have `content000001`), so the repeated values needed their own fixture.
+- The job is not under `src`. A `git grep` for `build_flink_plan` found nothing there, and `git grep -l flink_plan` found `jobs/feature_from_spec.py`.
+- A `sed` range cut off before the class I needed, so I asked for the missing part before writing the case.
+
+**What I Understood**
+
+- Two engines agree on an estimate only if they run the same deterministic function. Pin the number (5114) in every engine, not a tolerance.
+- A sketch whose merge is commutative, associative and idempotent makes the partitioning irrelevant. Test that as properties, not as examples.
+- An estimate is exact below K, and the error only exists above it. Test both sides of K.
+- Do not convert a value to the type you expect before you know its type (`int(...)` on a string field).
+- Measure the state before the feature ships. 15 MB per saturated key at 24 h / 1 min is a design input, and a slide of 5 min cuts it to 3 MB.
+- Check a hand-calculated table against the reference before you spend minutes on Docker.
+- A test that proves "no change was needed" is still a PR, because it turns an assumption into a fact.
+- Some mutants are equivalent. Say so, and do not write a test for something that cannot differ.
+
+**Takeaway**
+
+`approx_distinct` now runs as a k-minimum-values sketch from the function through the Spark backfill, the generic Flink job, the record parser and Redis to the history and the serving, and Spark and Flink return the same pinned estimate. ADR-017 is delivered, and its step 5 is closed with a measured state. Open limits: a list as the default of a fallback, a measurement of an `add` that changes the sketch, float components and composite keys.
+
+---
+
 ## November 28, 2026
 
 **FeatureForge | ADR-017 Step 4: last_k in Spark, Flink, the Online Stores and the History**

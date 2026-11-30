@@ -65,7 +65,7 @@ Yesterday ended with ADR-017. Today started the last item of the roadmap that ST
 - Let the server own the artifact location (`--serve-artifacts`), so the client needs no storage credentials for MLflow.
 - A check at the top of a function does not narrow a type for `mypy`. Give the variable one type in each branch instead of adding an assertion.
 - A mutation that runs against the real stack is slower (about 30 s), and it is the only one that shows that the flow really talks to the server.
-- A design section (AWS) is not a deployment. Say which one it is.
+- A design section (AWS) is not a deployment.
 
 **Takeaway**
 

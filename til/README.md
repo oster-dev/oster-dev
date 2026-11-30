@@ -7,6 +7,72 @@ TIL Started: April 13, 2026
 
 ---
 
+## November 30, 2026
+
+**FeatureForge | ADR-018: From a Dataset to a Registered Model, Then to a Staging Stack**
+
+Yesterday ended with ADR-017. Today started the last item of the roadmap that STATUS had listed under "Later": the end-to-end ML workflow with Metaflow, MLflow, a registry and a rollback path. I wrote it in three layers: the time split, training and evaluation first (#159), then a Metaflow flow that trains from a dataset and registers the model in MLflow (#160), and last a staging stack that runs the same flow against S3 storage, PostgreSQL and an MLflow server (#161). Three PRs merged, each one green on its own.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #159 | `12ad4c8` | feat(ml): add the time split, training and evaluation of an ML workflow (ADR-018) |
+| #160 | `a0d1675` | feat(ml): train from a dataset in a Metaflow flow and register the model in MLflow (ADR-018) |
+| #161 | `3893a6a` | feat(ml): add a staging stack with S3 storage, PostgreSQL and an MLflow server (ADR-018) |
+
+**Feature | The ML Workflow Core (#159, #160)**
+
+- #159 holds the core of the workflow: a time split of the training dataset, the training of a classifier and its evaluation. The split is by time, not random, so no row from after the cut can reach the training side.
+- #160 puts the core into a Metaflow flow (`flows/train_from_dataset.py`) with the steps start, split, fit, score, register and end. The flow reads a training dataset that `build-training-dataset` wrote, trains, scores, tracks the run in MLflow and registers the model `completed_within_7d_classifier` with the alias `candidate`.
+- A run prints `registered=True, version=1` at the end. `track_run` writes to a local store, and the registry is part of the same store.
+
+**Feature | The Staging Stack (#161)**
+
+- A Compose profile `ml` (`docker compose --profile ml up -d --build`): S3-compatible storage (RustFS, as in the Compose example of MLflow), PostgreSQL 15, a job that creates the buckets `mlflow` and `metaflow`, and an MLflow server of the client's version (3.18.0), built from `docker/mlflow/Dockerfile`. The ports bind to `127.0.0.1`, and the credentials are local development values.
+- The server runs with `--serve-artifacts`. A client logs artifacts over HTTP and needs no S3 credentials for MLflow, and the server decides where they go.
+- `track_run` takes either a directory (a local store, as before) or `tracking_uri` (the address of a server). Giving neither or both is an error. The flow got `--tracking-uri`.
+- Metaflow uses S3 as its datastore through `METAFLOW_S3_ENDPOINT_URL`. A smoke test of the datastore alone wrote 90 objects under `s3://metaflow/featureforge` before the server existed.
+- Four integration tests run the flow against the stack: the run is tracked on the server with the lineage of its dataset, the model is registered in PostgreSQL with the alias `candidate`, the artifacts are in the bucket `mlflow` and proxied by the server, and the artifacts of Metaflow are in the bucket `metaflow`. The tests clean up the registered model, the experiment and the Metaflow objects.
+- Docs: ADR-018 got an addendum (decisions 12 to 15), the AWS production profile got section 12 (the staging stack against AWS, design only), and STATUS has the new evidence.
+
+**Testing | What Moved Today**
+
+- Unit suite: 1,483 tests yesterday and 1,572 after #161 (+89). Integration tests deselected: 174 to 178 (the four staging tests).
+- Integration, staging: 4 passed in 32 s against the running stack.
+- Two mutations make the tests fail: the check of the locations removed (unit test), and a flow that ignores the server address and always writes locally (integration test). The files were restored each time, and `git diff --stat` showed only the intended changes.
+- `ruff`, `mypy` (75 source files) and `make check` are clean, and all PR checks are green.
+
+**Debugging | What Went Wrong on the Way**
+
+- The first start of the MLflow server failed, and the integration tests did not fail with it: they printed `4 skipped` with the hint "start the staging stack". The cause was in the log of the container: `ModuleNotFoundError: No module named 'psycopg'`. MLflow 3.18 opens PostgreSQL through `psycopg` (version 3), and my image only had `psycopg2`. The Dockerfile installs both drivers now.
+- `docker compose ps` only lists running containers. The server had exited, so its line was missing, and I only saw it with `ps -a` and `logs mlflow --tail 40`.
+- `mypy` caught a real gap that the runtime check hides: `set_tracking_uri` wants a `str | Path`, and the value could be `None` for the type checker. The check at the top of `track_run` guarantees one of the two arguments, but `mypy` does not follow that. I fixed it with a branch that gives the variable one type (`uri`) in both cases.
+- My first mutation script wrote the file back in a `finally`, so a failed assertion or a crash could not leave a mutated file behind.
+
+**What I Deliberately Skipped**
+
+- AWS itself. No AWS CLI or account was used, and section 12 of the AWS profile is a design: the endpoints and the credentials change, and the flow stays as it is.
+- A CI job for the staging stack. The four integration tests run locally, because the CI does not start the `ml` profile.
+- Promotion to a serving alias and a rollback, and real data instead of simulated events.
+- The storage image is an alpha release, which is acceptable for a staging stack only.
+
+**What I Understood**
+
+- A skipped test is not a passed test. Four tests that skip because a service is down look green in a summary, so read the skip reason, then the log of the container.
+- The log answers "why", the status answers "whether". `ps -a` and `logs` showed the missing driver in two commands.
+- A client and a server do not always share the same driver. The image of the server needs the driver that the server uses, not the one that my tests use.
+- Let the server own the artifact location (`--serve-artifacts`), so the client needs no storage credentials for MLflow.
+- A check at the top of a function does not narrow a type for `mypy`. Give the variable one type in each branch instead of adding an assertion.
+- A mutation that runs against the real stack is slower (about 30 s), and it is the only one that shows that the flow really talks to the server.
+- A design section (AWS) is not a deployment. Say which one it is.
+
+**Takeaway**
+
+The ML workflow now runs from a training dataset through a Metaflow flow, with the run tracked and the model registered with an alias, both on a local store and on a staging stack of S3 storage, PostgreSQL and an MLflow server. The four integration tests prove the stack parts (tracking with lineage, registration, artifacts in both buckets) and two mutations make them fail. Open limits: AWS, a CI job for the stack, promotion and rollback, and real data.
+
+---
+
 ## November 29, 2026
 
 **FeatureForge | ADR-017 Step 5: approx_distinct from the Sketch to the Serving**

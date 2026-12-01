@@ -7,6 +7,90 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 1, 2026
+
+**FeatureForge | Operations: Metrics, Alerts and a Dashboard for the Streaming Path, Documents That Match the Alert Rules**
+
+Yesterday ended with ADR-018 and the staging stack. Today moved to operations, the part of the plan that was still open: the streaming path got metrics, alert rules and a dashboard, the integration tests got a guard in CI, and the documents were brought to the state of the code. Twelve PRs merged, each one green on its own. The first half of the day was the CI and the repository files, then the metrics and the alerts, and the evening went to the documents that still said "there are no alert rules".
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #162 | `c1552ec` | ci: run every integration test module in a CI job and fail when one is in no list |
+| #163 | `078ed7f` | docs: name ADR-017 and ADR-018 in the indexes and add a test that keeps them complete |
+| #164 | `bbf1a87` | chore: watch every Dockerfile and the Compose images with Dependabot, add a changelog, a security policy and a PR template |
+| #176 | `f185391` | feat(ops): add alert rules for the feature serving path with runbooks and promtool tests |
+| #177 | `d159d5a` | chore: group the Python and Actions updates and ignore major versions of the pinned infrastructure images |
+| #181 | `2618203` | ci: run the streaming Flink integration job in two parallel shards |
+| #182 | `e52aa89` | feat(ops): export the built-in Flink metrics to Prometheus |
+| #183 | `42bbc64` | feat(streaming): serve metrics from the materializer and the event writer |
+| #184 | `c51088a` | feat(ops): alert on the streaming path and add its dashboard |
+| #185 | `0717602` | docs: say that the alert rules exist |
+| #186 | `5019747` | chore: link the security policy and the changelog and add the issue templates |
+| #187 | `4d2cd07` | test: fail when the date in STATUS.md is older than the newest ADR |
+
+**Feature | CI and Repository Hygiene (#162, #163, #164, #177, #181, #186)**
+
+- #162 makes the CI fail when an integration test module is in no CI list. The check is a unit test that reads every module with the marker `integration`, so a new integration test without a CI entry turns it red.
+- #163 names ADR-017 and ADR-018 in the indexes. `tests/unit/test_doc_index.py` checks that every ADR is in the architecture table and that the README names the range of the ADRs.
+- #164 watches every Dockerfile and the Compose images with Dependabot (GitHub Actions, pip, three Docker directories, Docker Compose) and adds `CHANGELOG.md`, `SECURITY.md` and a PR template. #177 groups the Python and Actions updates and ignores major versions of the pinned infrastructure images.
+- #181 runs the streaming Flink integration job in two parallel shards.
+- #186 adds two issue templates (bug report, change proposal) and a `config.yml` that turns off blank issues and points to private vulnerability reporting. The README now links `SECURITY.md` and `CHANGELOG.md`. A new test `tests/unit/test_repo_hygiene.py` keeps the links, the templates and the seven sections of the PR template in place.
+- #187 adds a test to the documentation index: the date in the Status line of the newest ADR must not be later than `Last updated` in `STATUS.md`.
+
+**Feature | Metrics, Alerts and a Dashboard for the Streaming Path (#176, #182, #183, #184)**
+
+- #176 adds alert rules for the feature serving path, a runbook for each rule and `promtool` unit tests that run in the CI.
+- #182 exports the built-in Flink metrics to Prometheus. The Flink job exports only these built-in metrics and none of its own.
+- #183 lets the materializer and the event writer serve metrics, so Prometheus scrapes both.
+- #184 adds the alert rules for the streaming path and a dashboard for it. A live run of 13 minutes showed the event writer at about 0.1 `rejected_invalid_json` events per second with a lag of 0. The alert `StreamRecordsRejected` went from `pending` (19:33:27) to `firing` (19:43:27) and was still firing at 19:47:42. The dashboard description now says that healthy poll times of up to about 6 seconds are normal.
+
+**Feature | Documents That Match the Alert Rules (#185)**
+
+- After the alert PRs, five documents still denied the alert rules: `ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/demo.md`, `docs/observability.md` and the `docs/PLATFORM_BLUEPRINT.md` (a diagram node and a table row that listed the alert rules as open). `docs/observability.md` had a section "Alert rules" and, in its limits, the line "No alert rules".
+- The documents now say what is true: the alert rules cover the serving and the streaming path, each has a runbook, and nothing notifies anyone, because there is no Alertmanager. A command that was stopped raises no alert, because it has no target.
+- A new test `tests/unit/test_docs_alert_claims.py` fails when a document says "no alert rules" while `alerts.yml` has rules.
+
+**Testing | What Moved Today**
+
+- Unit suite: 1,572 tests yesterday and 1,617 after #186 (+45), and #187 adds one more. Integration tests deselected: 178 to 184.
+- The test of #185 failed first and named the four documents with the phrase, then passed after the correction. `make check` was green with 1,614 passed.
+- The tests of #186 failed first (the README did not link `SECURITY.md`, and the folder `.github/ISSUE_TEMPLATE` did not exist) and passed after the change. `make check` was green with 1,617 passed.
+- The test of #187 passes with the real date. With `Last updated: 2026-11-29` it fails and names `ADR-018-ml-workflow.md` from 2026-11-30. `STATUS.md` was restored with `git checkout`, and `git diff --stat` showed only the test file.
+- The two CLI tests `test_cli_backfill.py` and `test_cli_generate.py` have no marker. They run in the general `pytest -m "not integration"` step, so the grep over the CI files that reported them was a false positive. `-m "not integration"` shows `2 passed`.
+
+**Debugging | What Went Wrong on the Way**
+
+- A grep for the test file names reported two integration tests as "NOT IN CI". They have no marker and run in the unit step, so the marker-based meta-test is the right check and the grep is not.
+- My first fix script for the README used `\\n` instead of `\n` in a Python heredoc. The assertion `text.count(old) == 1` stopped it with `AssertionError: 0`, and the README stayed unchanged. The test stayed red until the fix. The count assertion caught my own escaping mistake.
+- `git push` was rejected as non-fast-forward, because the remote branch `chore/repo-hygiene` was the leftover of #164. `git branch -r --merged` did not list it, because squash merges leave the branch unmerged for Git. I renamed the local branch and did not force the push.
+- One CI run failed 36 Spark tests with `JAVA_GATEWAY_EXITED`. `spark-submit` could not resolve `iceberg-spark-runtime-3.5_2.12:1.12.0`, `sqlite-jdbc:3.46.1.3` and `postgresql:42.7.4`. Iceberg 1.12.0 exists on Maven Central and the status page showed no incident, and the PR only changed documents and a unit test. The commit list shows 10/10 checks for #185 and #186 now. The cause is not found, and I only observe it for now.
+
+**What I Deliberately Skipped**
+
+- A notification channel. There is no Alertmanager, so an alert notifies nobody.
+- An alert for a stopped event writer or materializer. A stopped process has no scrape target, so an honest `up == 0` needs both as Compose services. That decision is open.
+- Lag per partition and late events as metrics, recovery drills beyond a TaskManager crash, table maintenance and a soak run.
+- Runbooks for an identity conflict in the writer, compaction, a broker restart and the rollback of a spec upgrade, and screenshots of the dashboards in `docs/images`.
+- A fix for the Spark dependency resolution in the CI (retry, cache for `~/.ivy2`).
+
+**What I Understood**
+
+- A grep over file names is not a coverage check. The marker decides which tests are integration tests, so the check has to read the marker.
+- A document can contradict itself. A section and a limit in the same file said the opposite, and a test for the denying phrase finds this, while a row that lists a delivered item as open needs a read by hand.
+- Watch a new test fail before it passes. A mutation of the date in `STATUS.md` showed in one command that the check can fail.
+- Assert the count of a replacement. `count == 1` stops a script that would change nothing or the wrong thing.
+- A squash merge leaves the branch unmerged for `git branch --merged`. Check the pull request, not the branch list, before deleting.
+- A failing CI run that only touches documents points at the environment. Read what could not be resolved, and check the status of the source before changing the code.
+- An alert for a stopped process needs a target that exists. Without a Compose service there is nothing to scrape, and `up == 0` cannot fire.
+
+**Takeaway**
+
+The streaming path is now observable: the Flink, materializer and event-writer metrics are scraped, the alert rules for serving and streaming have runbooks and tests, and a live run showed an alert going from pending to firing. The documents say the same as the code, and four tests keep the index, the alert claims, the repository files and the date in `STATUS.md` from drifting. Open limits: notification, an alert for a stopped writer, recovery drills, table maintenance, a soak run and the Spark dependency resolution in the CI.
+
+---
+
 ## November 30, 2026
 
 **FeatureForge | ADR-018: From a Dataset to a Registered Model, Then to a Staging Stack**

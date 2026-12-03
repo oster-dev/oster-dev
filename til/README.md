@@ -11,7 +11,7 @@ TIL Started: April 13, 2026
 
 **FeatureForge | Recovery Drills for Kafka, the JobManager, Redis and Cassandra, a Reconnection Fix and a Benchmark Seed That Expired**
 
-Yesterday ended with metrics, alert rules and a dashboard for the streaming path. Today the plan moved to Stage 1 of the readiness plan, operations: alerts and a runbook for the streaming commands, drills for a Kafka broker and the Flink JobManager, and then the two drills for the serving path under load, Redis and Cassandra. The Cassandra drill found a real fault, the service came back minutes after its store, and a fix followed in the same session. Eleven PRs merged. #197 and #198 landed after midnight on December 3, but they belong to this session.
+Yesterday ended with metrics, alert rules and a dashboard for the streaming path. Today went into operations: alerts and a runbook for the streaming commands, drills for a Kafka broker and the Flink JobManager, and then the two drills for the serving path under load, Redis and Cassandra. The Cassandra drill found a real fault: the service came back minutes after its store. A fix followed in the same session. Eleven PRs merged. #197 and #198 landed after midnight on December 3, but they belong to this session.
 
 **Commits Merged**
 
@@ -29,18 +29,18 @@ Yesterday ended with metrics, alert rules and a dashboard for the streaming path
 | #197 | `949dc44` | test(ops): drill for a stopped Cassandra under load (Dec 3) |
 | #198 | `aa43378` | fix(serving): reconnect to Cassandra every 1 s to 5 s and never give up (Dec 3) |
 
-**Plan | Where the Readiness Plan Stands**
+**Check | State of the Repository Before the Redis Drill**
 
-- `FeatureForge` is meant to become a spec-driven feature platform with streaming, backfill, serving, history and an ML workflow. `v1.0.0` covers Stage 0 (integrity), Stage 1 (operations) and Stage 2 (showcase). Stage 3 is for application readiness, Stage 4 is outside `v1.0.0`. The earlier estimate was 23 to 27 working days up to Stage 3, and applications can start at the end of Stage 2.
-- Stage 0 was checked before the Redis drill: `test_cli_backfill.py` and `test_cli_generate.py` run in the normal `test` job, `tests/unit/test_ci_coverage.py` exists, the CI has seven jobs, the README names ADR-001 to ADR-018, and the hygiene files are there.
-- Stage 1 at the same check: twelve alert rules, eleven runbooks, the dashboards `feature-serving.json` and `streaming.json`, three documentation tests, and the drills `docs/drills/jobmanager-loss.md` and `docs/drills/kafka-broker-restart.md`.
-- Open drills at that point: Redis under load, Cassandra, TaskManager under load, spec upgrade, scaling and partitions, table maintenance, a large Spark run, the writer and a 24-hour soak. Two of them closed today.
+- `test_cli_backfill.py` and `test_cli_generate.py` run in the normal `test` job, and `tests/unit/test_ci_coverage.py` exists.
+- The CI has seven jobs, the README names ADR-001 to ADR-018, and the hygiene files are there.
+- The operations side had twelve alert rules, eleven runbooks, the dashboards `feature-serving.json` and `streaming.json`, three documentation tests and the drills `docs/drills/jobmanager-loss.md` and `docs/drills/kafka-broker-restart.md`.
+- Still open at that point: Redis under load, Cassandra, TaskManager under load, spec upgrade, scaling and partitions, table maintenance, a large Spark run, the writer and a 24-hour soak. Two of them closed today.
 
 **Feature | Streaming Alerts, Runbook and Status (#188, #189, #190, #193)**
 
-- #188 adds an alert for a streaming command that stopped, and #193 one for a streaming command without a Kafka connection. Both are in the family of the streaming alerts of December 1.
-- #189 adds the runbook for the identity conflict of the event writer, one of the runbooks that the list of open items named yesterday.
-- #190 updates `STATUS.md`: the streaming metrics, the dashboard and the alerts now exist and are no longer listed as open.
+- #188 adds an alert for a streaming command that stopped, and #193 one for a streaming command without a Kafka connection. Both belong to the family of the streaming alerts of December 1.
+- #189 adds the runbook for the identity conflict of the event writer. Yesterday's list of open items named it.
+- #190 updates `STATUS.md`: the streaming metrics, the dashboard and the alerts exist and are no longer listed as open.
 
 **Testing | Drills for the Kafka Broker and the JobManager (#191, #192, #194, #195)**
 
@@ -67,7 +67,7 @@ Yesterday ended with metrics, alert rules and a dashboard for the streaming path
 **Fix | Reconnection and an Expiring Seed (#198)**
 
 - The cause that fits all five runs is the reconnection policy. `open_session` set none, so the driver used its default: exponential delays from 1 s up to 600 s with random jitter. The driver was not instrumented, so this is an explanation that fits and not a proof.
-- Both reconnection policies of the Python driver stop after 64 attempts by default. A fixed delay with that default would be worse than the status quo, and the default itself ends after about 9 hours (calculated from the code, not measured). The fix therefore sets `ExponentialReconnectionPolicy(1.0, 5.0, max_attempts=None)`.
+- Both reconnection policies of the Python driver stop after 64 attempts by default. A fixed delay with that default would be worse than before, and the default itself ends after about 9 hours (calculated from the code, not measured). The fix therefore sets `ExponentialReconnectionPolicy(1.0, 5.0, max_attempts=None)`.
 - Expectation written down before the runs: entries `ok` again 12 s to 25 s after the start, limit 30 s. Four runs after the fix:
 
 | Measure | Before the fix | After the fix |
@@ -78,29 +78,28 @@ Yesterday ended with metrics, alert rules and a dashboard for the streaming path
 | During the outage | 100 % `backend_error`, p99 0.9 ms | the same |
 
 - The same time for both outage lengths is what a capped delay predicts and a growing delay does not.
-- The first run after the fix showed a second fault. 439 s into the run, half of the entries turned `missing` (877,278 entries over 175 s). The benchmark writes its rows with the `online.ttl` of the specs (2 h for `user_play_count_1h` and `content_play_count_1h`, 25 h for `user_skip_rate_24h`). The marker that says "the seed exists" lived for the shortest ttl minus 300 s, but the drills run 500 s to 600 s. The marker now holds `expires_at`, and a seed is reused only if it outlives warm-up, all repeats and a reserve of 300 s. A marker without `expires_at` is replaced. Run D repeated the run with the same parameters: 17.4 s, no `missing`, no `backend_error` after the recovery.
-- The data of the flawed run stays in `docs/drills/data/cassandra-reconnect-fix/` with a note. Its recovery time was measured before the expiry and is valid, its phase after the recovery is not.
+- The first run after the fix showed a second fault. 439 s into the run, half of the entries turned `missing` (877,278 entries over 175 s). The benchmark writes its rows with the `online.ttl` of the specs (2 h for `user_play_count_1h` and `content_play_count_1h`, 25 h for `user_skip_rate_24h`). The marker that says "the seed exists" lived for the shortest ttl minus 300 s, but the drills run 500 s to 600 s. The marker now holds `expires_at`, and a seed is reused only if it outlives warm-up, all repeats and a reserve of 300 s. A marker without `expires_at` is replaced. A second run with the same parameters gave 17.4 s, no `missing` and no `backend_error` after the recovery.
+- The data of the flawed run stays in `docs/drills/data/cassandra-reconnect-fix/` with a note. Its recovery time was measured before the expiry and is valid, the numbers after the recovery are not.
 
 **Testing | What Moved Today**
 
 - Unit suite: 1,618 tests yesterday evening and 1,633 after #198 (+15 across the day).
-- #197: three tests for the Cassandra branch of the drill (Compose profile, default limits, keyspace in the dry run), 14 in the file. Three mutations that fail the tests: no profile for Cassandra, the limit as short as for Redis, the keyspace not passed on.
+- #197: three tests for the Cassandra branch of the drill (Compose profile, default limits, keyspace in the dry run), 14 in the file. Three mutations fail the tests: no profile for Cassandra, the limit as short as for Redis, the keyspace not passed on.
 - #198: three tests for the reconnection policy (the schedule never ends, the delay stays between 1 s and a cap of 10 s, the session is opened with the policy) and six for the seed check. Eight mutations fail the tests: the policy gives up after 64 attempts, the cap of 600 s, the session ignores the policy, no reserve, an exclusive boundary, the last instead of the first expiry, repeats not counted, an old marker reused.
 - The Redis path of the seed check was run by hand: the first start seeds, the second reuses the seed and prints nothing.
 
 **Debugging | What Went Wrong on the Way**
 
-- I first guessed that the errors after the recovery were connection bursts of the driver. The error types showed `OperationTimedOut` (230, 300 and 30 entries in three of five runs, 24 s to 325 s after the recovery) and no `NoHostAvailable`. The guess was retracted. After the fix, one run had 80 of these entries in its baseline, before any outage. Their cause is still open.
+- I first guessed that the errors after the recovery were connection bursts of the driver. The error types showed `OperationTimedOut` (230, 300 and 30 entries in three of five runs, 24 s to 325 s after the recovery) and no `NoHostAvailable`. The guess was retracted. After the fix, one run had 80 of these entries before any outage. Their cause is still open.
 - The first unit test file for the seed check failed at collection with `AttributeError: 'NoneType'`. Loading the script by path left it out of `sys.modules`, and a dataclass in the script needs it there. The first mutation script still printed "caught" five times, because it counted a collection error as a caught mutation. I fixed it so that only exit code 1 counts, and it runs the unchanged file first.
-- Run 1 after the fix showed 37 % `missing`. The Grafana plateau at 50 % for three minutes and the CSV (first `missing` at 438.8 s) led to the seed marker, and the specs showed the 2 h ttl.
-- A hypothesis about "the connection setup" had no data behind it, and the five runs of the first drill had only the seed times as a link between a fault and its time.
+- The first run after the fix showed 37 % `missing`. The Grafana plateau at 50 % for three minutes and the CSV (first `missing` at 438.8 s) led to the seed marker, and the specs showed the 2 h ttl.
 
 **What I Deliberately Skipped**
 
 - A drill for the writer (materializer) under a stopped Cassandra or Redis. It uses the same reconnection policy now and is not drilled.
 - A control run without an outage for the `OperationTimedOut` entries.
 - An outage longer than 280 s, a crashed Cassandra (the drill stops it cleanly), several nodes and a restart of the service as a shortcut.
-- The remaining drills of the plan: TaskManager under load, spec upgrade, scaling and partitions, table maintenance, a large Spark run and the 24-hour soak.
+- The remaining drills: TaskManager under load, spec upgrade, scaling and partitions, table maintenance, a large Spark run and the 24-hour soak.
 - An Alertmanager, so an alert still notifies nobody.
 
 **What I Understood**

@@ -7,6 +7,87 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 3, 2026
+
+**FeatureForge | Drills for a Stopped Store and a Lost TaskManager, a Spec Upgrade Drill, and the Documents Brought Up to Date**
+
+Yesterday ended with the Cassandra reconnection fix. Today went into the rest of the recovery drills and into the documents. Eight PRs merged: a drill for an online store that stops under the materializer, a test that Prometheus loads every alert rule, one template and one index for the drill reports, the loss of the TaskManager under load, a note on how Flink detects that loss, two documentation sweeps, and the drill for a spec upgrade. All CI checks of the last PR are green.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #200 | `c52c567` | test(ops): drill for a stopped online store under the materializer |
+| #201 | `1d7df06` | test(ops): Prometheus has loaded every alert rule of the repository |
+| #202 | `4aa11be` | docs(ops): one template and one index for the recovery drill reports |
+| #203 | `35e34bd` | test(ops): drill the loss of the TaskManager under load |
+| #204 | `da98d0e` | docs(ops): record how Flink detects the loss of the TaskManager |
+| #205 | `2e72e4a` | docs: bring README, STATUS, ARCHITECTURE and CONTRIBUTING up to date with main |
+| #206 | `70c64f7` | docs: bring DESIGN, PLATFORM_BLUEPRINT and CHANGELOG up to date with main |
+| #207 | `48cf7fe` | Add the spec upgrade drill and its report |
+
+**Testing | A Stopped Store Under the Materializer (#200)**
+
+- Redis or Cassandra is stopped while the materializer writes from Kafka. The materializer ends 0.2 s later with exit code 1 (`ConnectionError` or `NoHostAvailable`) and commits nothing beyond its last write.
+- A second run with the same consumer group resumes at the committed offset, writes 400 records, replays 50 unchanged and finds no key missing.
+- `StreamCommandStopped` was pending for 16 s and firing 151 s after the stop (Redis, one run). Nothing starts the materializer again, so the alert stays until someone does.
+- The outage lasted a few seconds. This drill covers a clean stop, not a long outage.
+
+**Testing | Alert Rules, One Template, One Index (#201, #202)**
+
+- #201 adds a test that Prometheus has loaded every alert rule of the repository. A running Prometheus keeps its old rules until `docker compose restart prometheus`, so a rule file can be correct on disk and absent in the running server.
+- #202 gives the drill reports one template (Setup, Result, What it shows, What it does not show) and one index in `docs/drills/README.md`. A unit test checks both for every report.
+
+**Feature | The TaskManager Under Load (#203, #204)**
+
+- A drill script kills the TaskManager while the generic job reads a constant 10 events per second (600 events, 5 users) and starts it again after 15 s.
+- Three kill runs and one control run: no event was lost and none counted twice. Every kill run restored checkpoint 2, and the job ran again 25.6 s to 31.8 s after the kill.
+- The JobManager found the loss through a failed heartbeat call, not through the heartbeat timeout of 50 s (Flink 1.20.3, default values). That answers the question the first report left open, why the loss showed only after 22.6 s or more, and #204 records it.
+- Not drilled: shorter heartbeat values, more than one partition, a higher parallelism, a large state, a crash during a checkpoint. Shorter heartbeat values are the first thing to try for a faster recovery.
+
+**Feature | The Spec Upgrade Drill (#207)**
+
+- `scripts/drill_spec_upgrade.py` (512 lines) and the report `docs/drills/spec-upgrade.md` (58 lines) run version 1 and version 2 of a spec side by side. Both use a 60 s window with a 10 s slide, a right-closed boundary and an online TTL of 2 min, and each run gets its own topics.
+- The service reads its specs at start and serves the highest loaded version when a request names none, so switching is a restart. The version sits in the Redis key and in the topic name, so the two versions never overwrite each other.
+- Measured: a gap of 0.45 s in the answers around the restart, and the old version expired 112 s after it was retired, inside its TTL of 120 s.
+- The diff is 7 files, 594 insertions and 13 deletions. It also touches `CHANGELOG.md`, `DESIGN.md`, `PLATFORM_BLUEPRINT.md`, the drill index and `recovery-drills.svg`.
+
+**Documentation | Two Sweeps (#205, #206)**
+
+- The documents still counted ten or eleven alert rules, seven runbooks and 20 or 31 streaming modules. After #205 they say twelve alert rules, thirteen runbooks, six drill reports at that point and 34 streaming modules.
+- #205 touches 11 files (267 insertions, 43 deletions): STATUS gets rows for the TaskManager loss and the broker drills, README gets a group "Operations and recovery" with seven guarantees, CONTRIBUTING says which tests to run for alerts, stream metrics and drills, and a new `recovery-drills.svg` shows the drills with their main number.
+- #206 does the same for DESIGN, PLATFORM_BLUEPRINT and CHANGELOG. With #207 the claim "a spec upgrade is not drilled" left README, STATUS and ARCHITECTURE.
+
+**Testing | What Went Wrong on the Way**
+
+- The materializer refuses an empty Kafka range instead of finishing without work. The first version of the spec upgrade drill started the materializer before the first record existed, so it had to wait for the first record.
+- I set one time mark too late in the first run, so a check ran against a window that did not contain the event. The mark moved to the moment of the restart.
+- CI failed on `ruff format` for the drill script. After the format fix, `ruff check .` named two more findings: an unsorted import block (`I001`) and `zip()` without `strict=` (`B905`). `strict=False` is correct there because `window[1:]` is one entry shorter on purpose (gaps between consecutive answers).
+- I ran `ruff check` only on the one file at first. The CI checks the whole repository, so I now run `ruff check .` and `ruff format --check .` before every push.
+
+**What I Deliberately Skipped**
+
+- A restart of the service with several versions in one request and a rollback of a spec. The drill shows the switch to a higher version, not the way back.
+- An upgrade of a spec with a different window, because the two versions in the drill differ in a small way.
+- Shorter heartbeat values for the TaskManager drill, a crashed Cassandra, and a materializer that restarts itself after a stopped store.
+- The remaining drills: scaling and partitions, table maintenance, a large Spark run and the 24-hour soak.
+- An Alertmanager, so an alert still notifies nobody.
+
+**What I Understood**
+
+- A detection time is not a recovery time. The job ran again 25.6 s to 31.8 s after the kill, and most of that time passed before Flink noticed the loss, so the first number to attack is the heartbeat.
+- A version in the key is a switch without a migration. Because the version sits in the key and in the topic, two versions never touch the same data, and the old one simply expires.
+- A TTL is a rollback window. The old version stayed readable for 112 s of its 120 s, and that is the time in which a rollback is possible.
+- A running process keeps old state. Prometheus kept its old rules, the service its old specs, so every test that "loads" something must ask the running process, not the file.
+- Run the checks of the CI, not a subset. A green check on one file said nothing about the repository.
+- Fix the number in the documents together with the code. Three documents said "not drilled" after the drill existed, and a sweep after each drill would have caught that earlier.
+
+**Takeaway**
+
+The platform now has recovery drills with a report each: JobManager loss, TaskManager loss under load, Kafka broker restart and outage, Redis and Cassandra stopped under load, a store stopped under the materializer, and a spec upgrade. The documents state the same counts everywhere (twelve alert rules, thirteen runbooks, 34 streaming modules). Open: scaling and partitions, table maintenance, a large Spark run, the 24-hour soak, shorter heartbeat values and a notification channel.
+
+---
+
 ## December 2, 2026
 
 **FeatureForge | Recovery Drills for Kafka, the JobManager, Redis and Cassandra, a Reconnection Fix and a Benchmark Seed That Expired**

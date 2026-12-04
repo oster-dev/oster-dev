@@ -7,6 +7,104 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 4, 2026
+
+**FeatureForge | One Watermark per Partition, a Benchmark Series on the Cost of Windows, a Shorter CI Path, and a First Soak Run**
+
+Yesterday ended with the spec upgrade drill and the documents brought up to date. Today went into the generic Flink job: it now reads one partition per source subtask and keeps one watermark for each, and four benchmark PRs measured what that buys and where the cost of the job sits. The CI got a shorter path, and one documentation sweep brought the counts back in line. Seven PRs merged, all 11 checks of the last PR are green. A soak script is written and passed its first 20-minute run, but it is not merged yet.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #208 | `237dd86` | fix(streaming): watermark per partition with one source subtask per partition |
+| #209 | `0794599` | bench(streaming): measure the generic Flink job at parallelism 1, 2 and 4 |
+| #210 | `55dc94f` | bench(streaming): profile CPU and back pressure of the generic Flink job |
+| #211 | `979722a` | bench(streaming): show that the Flink job cost follows the windows, not the events |
+| #212 | `f78fdc9` | bench(streaming): find the cost of a window update in the Python state cache |
+| #213 | `412401d` | ci: shorten the critical path of the CI run |
+| #214 | `12aafe4` | docs: bring the documents in line with seven drills, three CI shards and ADR-019 |
+
+**Feature | One Watermark per Partition (#208)**
+
+- The generic job reads the input topic with one source subtask per partition and keeps one watermark for each partition, so a topic with p partitions can run at parallelism p. The decision is ADR-019.
+- The other commands (materializer, event writer, validation job) still read one partition. Scaling over partitions is shown for the generic job only.
+
+**Benchmark | Parallelism 1, 2 and 4 (#209)**
+
+- Setup: `user_play_count_1h` (a 1 hour window that slides every minute, so every event updates 60 windows), 6,000 play events, 1,000 users, 30 minutes of event time, one TaskManager, a fresh container for every run, three runs per level. The topic is filled first and a bounded job reads it.
+
+| Parallelism | Events/s | Window updates/s | Run time s | Speedup | Efficiency |
+|---|---|---|---|---|---|
+| 1 | 23.7 | 1,424 | 252.8 | 1.00 | 100% |
+| 2 | 37.9 | 2,274 | 158.3 | 1.60 | 80% |
+| 4 | 60.8 | 3,648 | 98.7 | 2.56 | 64% |
+
+- Every run was checked: the sum of `play_count` over the last value of each window is 360,000 (60 times the events), the output has 79,954 windows at every level with no duplicate, and the late topic stayed empty. The runs of one level differ by less than 1 percent.
+- Limits: one laptop with 14 CPUs shared by Flink, Kafka, Redis and the other containers, one TaskManager, a bounded read of a filled topic, and only a source parallelism equal to the number of partitions. No knee up to four.
+
+**Benchmark | Where the Cost Goes (#210, #211, #212)**
+
+- #210 profiles CPU and back pressure of the generic job, to see which operator limits the throughput.
+- #211 varies the slide of the window to 1, 10 and 30 minutes. Five reports, ten runs: all `FINISHED`, all correct, no duplicates and no late records. The throughput stays at about 1,250 to 1,600 window updates per second, so the cost follows the work on the windows and the writing of the output, not the number of events.
+- #212 measures what one window update costs in the Python state cache.
+- The unit that fits is the window update, about 1,400 per second at parallelism 1. Events per second depend on the size of the run, because the output windows do not grow with the events.
+
+**CI | A Shorter Critical Path (#213)**
+
+- The four integration jobs no longer wait for the `test` job.
+- The Flink integration tests run in three shards instead of two. A dry run distributes the 35 modules as 12, 12 and 11.
+- The TaskManager restarts only before modules whose source mentions `flink`, `jobmanager` or `taskmanager`: 19 modules restart it, 16 do not. One module, `test_generic_job_partitions.py`, runs with parallelism 2.
+- `tests/unit/test_flink_shards.py` still expected `FLINK_SHARDS: "2"` and failed the first `make check`. After the update, 1,670 tests passed with 195 deselected.
+
+**Documentation | One Sweep (#214)**
+
+- The documents still said six drills with "spec upgrade open", two CI shards, no ADR-019 and "scaling over partitions is not demonstrated".
+- Nine files changed (45 insertions, 28 deletions). Seven drills in README, STATUS, ARCHITECTURE and the hero image. Three shards in README, CONTRIBUTING, STATUS, ARCHITECTURE and DESIGN. ADR-019 is linked in the STATUS header and in the PLATFORM_BLUEPRINT table.
+- DESIGN now says that the generic job scales over partitions (1.60 times at parallelism 2, 2.56 times at 4, one laptop) and that the other commands still read one partition. CHANGELOG gets the sliding-window profile (#210 to #212) and the CI change (#213). CONTRIBUTING names the one test that runs with parallelism 2.
+- A new test in `tests/unit/test_doc_index.py` checks that the STATUS header links every ADR from ADR-008 on. It would have caught the missing ADR-019 link.
+- The counts were checked against the repository: 19 ADR files, 7 rows in the drill index, `FLINK_SHARDS: "3"` in `ci.yml`.
+
+**Testing | A First Soak Run (not merged)**
+
+- `scripts/soak_stream_job.py` is on the branch `bench/soak-stream-job`. It submits the generic job with parallelism 1 and sends 10 events per second for 1,000 users to one partition. The event time is the wall clock, so windows, watermark and dedupe timers behave as in production. Every 50th event comes again after 30 seconds.
+- A thread reads the feature topic while the run goes on and folds the records into a sum, so the memory of the script stays constant. At the end a progress event closes the last windows.
+- The check: the sum of the last `play_count` of every (user, window) must equal 60 times the number of unique events, because an event belongs to exactly 60 windows. Further checks: the input record count, an empty late topic, no delivery errors, no restart, the job `RUNNING` in every sample, no exception.
+- A sample every 10 seconds goes to a CSV: job state, restarts, checkpoints, checkpoint duration, state size, heap, container memory, lag and freshness.
+- The 20-minute run: 12,001 unique events, 241 redelivered, sum 720,060 equal to 60 times 12,001, 78,353 feature records, no restart, no sample error, all nine checks true. The lag had a median of 62 and a maximum of 125 records (the sawtooth between checkpoints every 10 s). A checkpoint took 1.6 s at the median and 2.6 s at most. The freshness had a median of 632 s, which fits the watermark delay of 10 minutes.
+- What it does not show: the expiry of the dedupe state at the production TTL of 24 hours, and the slope of memory and state size. The run was too short for both.
+
+**Testing | What Went Wrong on the Way**
+
+- The first `make check` failed on `test_flink_shards.py`, which still expected two shards. The CI change and its test belong in one commit.
+- The first soak run did not start. The spec validator requires `dedupe.ttl` to be at least `window.size + lateness.allowed`, here 1 hour 30 minutes, and my shortened TTL of 5 minutes was below it. The shortest TTL that loads is 90 minutes.
+- Ruff named an unused loop variable (`B007`) in a `zip()` that did not need to be there. The loop got simpler.
+- A `grep` with an unquoted `--include=*.py` failed in zsh with "no matches found", because the shell expands the glob first.
+- The minimum of the freshness in the report was -3545 s. The progress event pushes the watermark 90 minutes ahead and the last windows then carry timestamps in the future. The analysis now looks at the load period only.
+
+**What I Deliberately Skipped**
+
+- The soak runs over 3 hours with a TTL of 90 minutes and over 30 hours with the real TTL of 24 hours. They start tomorrow.
+- The cost per dedupe key in the state, which the 3-hour run measures from the growth of the state size.
+- More than one partition for the materializer, the event writer and the validation job.
+- Table maintenance (compaction, retention), Spark with 50 million events, the end-to-end latency and a notification channel for the alerts.
+
+**What I Understood**
+
+- Events per second are the wrong unit for a window job. With a slide of one minute every event updates 60 windows, so window updates per second compare runs of different sizes.
+- Scaling is not free: 1.60 times at two and 2.56 times at four is 80 and 64 percent efficiency on a machine that also runs Kafka, Redis and the other containers.
+- A sum replaces an expectation per window. Because every event is in exactly 60 windows, one number over the whole run checks the output, and it needs no list of all windows.
+- A TTL has a floor. The spec validator rejects a dedupe TTL below window size plus allowed lateness, so a quick test of the expiry cannot go below 90 minutes.
+- A test must outlast the thing it tests. A run of 24 hours cannot show the expiry of a TTL of 24 hours, only a plateau after it can, so the real run needs about 30 hours.
+- A test that checks the links in the documents is cheaper than a sweep. The ADR link test would have caught the missing ADR-019 link on the day it was merged.
+- Quote a glob in zsh before a tool sees it.
+
+**Takeaway**
+
+The generic job now scales over partitions with one watermark each: 1.60 times at parallelism 2 and 2.56 times at 4 on one laptop. The cost of the job follows the window updates (about 1,400 per second at parallelism 1) and not the events. The CI path is shorter, with three Flink shards and a TaskManager restart only where a module needs it. The documents say the same everywhere: seven drills, three shards, 19 ADRs. The soak script passed its first 20 minutes with an exact sum. Open: the soak runs over 3 and 30 hours, table maintenance, Spark with 50 million events, the end-to-end latency, a notification channel for the alerts.
+
+---
+
 ## December 3, 2026
 
 **FeatureForge | Drills for a Stopped Store and a Lost TaskManager, a Spec Upgrade Drill, and the Documents Brought Up to Date**

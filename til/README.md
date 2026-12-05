@@ -7,6 +7,96 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 5, 2026
+
+**FeatureForge | Soak Test: 3 h Run Passed, 30 h Run in Progress**
+
+Today I ran my first real long-duration soak test on the streaming path (Kafka → Flink/PyFlink job → features) and learned more about Flink memory than in any tutorial so far. The 3 h run finished with `result = ok`. The 30 h run with a 24 h dedupe TTL started at 11:22 and is still running while I write this.
+
+**Flink | Soak Test Setup & Results (3 h, 90 min TTL)**
+
+- Ran on branch `bench/soak-stream-job`, commit `f98138c`, clean working tree, started 08:20.
+- Load: 10 events/s, 1,000 users, every 50th event redelivered on purpose, one sample every 10 s, checkpoint interval 10 s.
+- All 9 checks passed: `last_window_reached`, `sum_of_window_counts`, `no_restarts`, `always_running`, `no_exceptions`, and more.
+- Correctness: 108,001 unique events sent, 2,161 redelivered, `sum_expected = sum_observed = 6,480,060`. Duplicates did not change any window count.
+- 0 late events, 0 sample errors, 0 delivery errors, 0 restarts.
+- Consumer lag: median 68, p99 122, max 125.
+- Checkpoints: median 1,386 ms, p99 2,171 ms, max 2,479 ms (interval is 10,000 ms).
+- Freshness: 603–665 s, stable.
+
+**Flink | Keyed State Size & TTL**
+
+- `state_bytes` grew at a constant ~3.4–3.6 kB/s while keys were being added.
+- At 10 unique keys/s this means ~345 bytes per dedupe key in the checkpoint.
+- With a 90 min TTL the state flattened at ~30 MB: growth dropped from 3,579 B/s to 16 B/s exactly at minute 90.
+- Sanity check: 10 keys/s × 5,400 s = 54,000 keys × 345 B ≈ 18.6 MB + ~11 MB base state ≈ 30 MB ✓
+- Extrapolation for a 24 h TTL: 864,000 keys → ~300 MB, plateau at ~310 MB (projection, not a measurement yet).
+
+**Flink | Memory Model & State Backend**
+
+- No `state.backend` set anywhere → default `HashMapStateBackend`: state lives on the **JVM heap**, checkpoints are full snapshots.
+- Checked the effective config with `curl localhost:8081/jobmanager/config` and the REST endpoint `/taskmanagers` (field `memoryConfiguration`).
+- Default compose: `taskmanager.memory.process.size: 3456m` → task heap ~915 MB.
+- `docker/compose.scale.yml`: 6,144m, 4 slots → task heap 2,228,014,244 B (~2.1 GiB), plus 128 MiB framework heap.
+- Process memory is split: minus metaspace (768m) and JVM overhead (10 %), the rest is Flink memory → managed 40 %, network 10 %, framework 128 + 128 MiB, task heap = remainder.
+- Decided to run the 30 h test with the scale config so the run measures the plateau instead of dying on heap size.
+
+**Flink | Measuring Heap per State Byte (and Why It Is Noisy)**
+
+- Plotted the **lower envelope** of heap usage per 10 min against state size.
+- Early guess of 1.3–3.3× was too low for the first hours; a regression at ~2.5 h gave ~5.8 MB heap per MB state.
+- Later the envelope flattened to ~2–3 MB per MB state (e.g. 502 MB at 138 MB state → 569 MB at 161 MB state).
+- A single bucket can be far too high (817 MB, 857 MB) because old garbage was not collected yet, so only the minimum over many buckets is a usable upper bound for the live set.
+- Grafana shows the JVM sawtooth: ~0.5 GiB valleys, ~1.5 GiB peaks.
+- Projection for 310 MB state: ~0.9–1.1 GB heap floor vs 2.25 GB limit.
+
+**Flink | Checkpoint Duration vs State Size**
+
+- Median checkpoint stayed at ~1.2 s while state grew from 10 MB to 161 MB.
+- My earlier extrapolation of ~3 ms per MB from the 3 h run was wrong: the real slope is ~0.2 ms per MB.
+- Lesson: do not extrapolate a trend from a small range, wait for the larger-state data.
+
+**Linux / Docker | Running Long Jobs Safely**
+
+- Never edit a bash script while it is running: bash reads the file incrementally.
+- Killed only the wrapper with `pkill -f "bash /tmp/soak_both.sh"`; the child Python process kept running.
+- Wrote a second script that waits with `pgrep` until the 3 h run is finished, checks the report for `"result": "ok"`, then recreates the TaskManager and starts the 30 h run.
+- `docker compose restart` keeps the old container config; a changed config needs `COMPOSE_FILE=docker-compose.yml:docker/compose.scale.yml docker compose up -d --force-recreate --no-deps taskmanager`.
+- Mac must stay on AC power: confirmed with `pmset -g batt` ("AC Power", 100 %), `caffeinate` prevents sleep.
+- `docker stats --no-stream` at 12 h: TaskManager 3.94 GiB, all containers together ~6.1 GiB of the 7.75 GiB Docker VM.
+
+**Observability | Grafana & Prometheus**
+
+- With the scale config the Flink Prometheus reporter is active (`taskmanager:9249` UP).
+- `materializer` and `event-writer` show DOWN and several panels show "No data", expected because those services are not part of the soak run; the soak script measures lag and freshness itself into CSV.
+
+**What I Understood**
+
+- Heap state backend means every key costs JVM heap, several times its serialized size.
+- A TTL creates a plateau: state size ≈ events per second × TTL × bytes per key.
+- Memory sizing is a measurement problem: model, measure, correct, and write down which numbers are projections.
+- Reports can say `ok` while the interesting question (what does the heap do at 24 h?) is still open.
+
+**Relevance to Core Goal**
+
+Stateful stream jobs, state backends, checkpoint behaviour and capacity planning are core work for a Data & Feature Infrastructure / ML Platform Engineer. Deduplication with a TTL is the same pattern used in real feature pipelines to keep online features correct under at-least-once delivery.
+
+**What I Deliberately Skipped**
+
+- Switching to the RocksDB state backend today: only worth it if the heap becomes the limit at 24 h.
+
+**Open / Next**
+
+1. 30 h run (started 11:22, 4 slots, 6,144m): plateau expected around 11:22 on Dec 6 at ~310 MB state; finishes ~17:22.
+2. Then: compare the real heap floor at 310 MB with the ~1 GB projection and write up the report.
+3. At 12 h (23:25): state 161.5 MB, heap floor 569 MB, checkpoints ~1.2 s, no restarts.
+
+**Takeaway**
+
+The 3 h soak run passed all nine checks with an exact window sum (6,480,060) and showed a state plateau of about 30 MB once the 90 min TTL kicked in, at roughly 345 bytes per dedupe key. The default heap state backend costs about 2 to 3 MB of heap per MB of state in the lower envelope. The 30 h run is the real test: the 24 h plateau of about 310 MB is still a projection until the run reaches it.
+
+---
+
 ## December 4, 2026
 
 **FeatureForge | One Watermark per Partition, a Benchmark Series on the Cost of Windows, a Shorter CI Path, and a First Soak Run**

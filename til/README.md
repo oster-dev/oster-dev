@@ -33,46 +33,52 @@ The 30 h soak run finished at 17:23 with exit code 0 and `result = ok`. All 9 ch
 | All containers together | < 7.2 GiB | ~5.7 GiB of 7.75 GiB |
 | Checkpoint duration at 300 MB | ~2 s (my extrapolation) | ~1.2 s, no dependence on state size from 0.25 to 312 MB |
 
-**What I Got Wrong Along the Way**
+**What Did Not Fit Neatly**
 
-- Heap per state byte: first guess 1.3–3.3×, a regression at ~2.5 h gave 5.8×, the later trend settled at ~2–3 MB heap per MB state.
-- Explaining heap spikes (817 MB, 857 MB) with "no GC in that window" was wrong: Grafana showed a sawtooth every ~2 minutes. Old garbage that is only cleaned up later is the more likely cause (not verified).
-- A 40 min period of slightly slower checkpoints (~1,380 ms instead of ~1,205 ms, Dec 6 around 09:10–09:50) has no explanation yet.
+- Single heap buckets were far above the trend (817 MB at minute 440, 857 MB at minute 490, while the state was only ~105–116 MB). I did not find the cause, so these buckets say nothing about the need.
+- A 40 min period of slightly slower checkpoints (~1,380 ms instead of ~1,205 ms, Dec 6 around 09:10–09:50, minutes 1,310–1,340) has no explanation yet.
 
 **Flink | Capacity Rule for This Workload**
 
-- State size ≈ events per second × TTL × ~345 B per dedupe key + ~11 MB base.
-- At 10 events/s and 24 h TTL: 864,000 keys → ~298 MB, measured 311.8 MB.
-- Live heap need ≈ 0.9 GB at that state size (HashMapStateBackend), about 2–3 MB heap per MB of serialized state.
-- The default TaskManager task heap is 915 MB, so it would have been at the limit with no room for the GC sawtooth (conclusion from the numbers, not tested).
+- Growth of ~3.5 kB/s at ~10 unique events/s is roughly 350 B of state per unique event.
+- With a 24 h TTL that is 864,000 events held at the plateau; measured state 311.8 MB.
+- The heap lower envelope grew by ~2.4 MB per MB of state between 139 MB and 312 MB of state (502 MB → 914 MB), so the live heap need at the plateau is ~0.9 GB.
+- Heap size has to leave room for the sawtooth on top of that. Peaks reached 2,060 MB in this run.
 
 **Linux / Docker | Long-Run Operations**
 
-- A small wait script (`pgrep` loop + report check + `--force-recreate` of the TaskManager) started the 30 h run on its own after the 3 h run.
-- Afterwards restored the default TaskManager with `docker compose up -d --force-recreate --no-deps taskmanager`.
-- `docker stats --no-stream` plus the CSV script every few hours was enough to monitor the whole run.
+- A wrapper script ran the 30 h job and logged its exit code (`30h run exit code: 0`).
+- Afterwards the default TaskManager was restored with `docker compose up -d --force-recreate --no-deps taskmanager`.
+- `docker stats --no-stream` plus a small CSV script (heap, state, growth and checkpoints per 10 minute bucket) was enough to monitor the whole run.
+
+**Git | Results Committed**
+
+- Summary with the tables from both JSON reports: `docs/benchmarks/soak-stream-job.md` (commit `043e21b`, branch `bench/soak-stream-job`).
+- PR #215 is open, CI checks were still running when I last looked.
 
 **What I Understood**
 
-- Write down predictions before the data arrives, then compare: it caught three wrong assumptions.
+- Write down predictions before the data arrives, then compare them.
 - A heap sawtooth peak says nothing about the need, the lower envelope over many buckets does.
 - A report with `result = ok` is the start of the analysis, not the end.
 
 **Relevance to Core Goal**
 
-Capacity planning for stateful stream jobs (state size per key, TTL, heap sizing, checkpoint behaviour) is core work for a Data & Feature Infrastructure / ML Platform Engineer. This run gave me measured numbers instead of guesses.
+Capacity planning for stateful stream jobs (state size per event, TTL, heap sizing, checkpoint behaviour) is core work for a Data & Feature Infrastructure / ML Platform Engineer. This run gave me measured numbers instead of guesses.
 
 **What I Deliberately Skipped**
 
 - RocksDB state backend: not needed at 312 MB, worth testing only if the state grows by a factor of several.
+- Running the default TaskManager configuration with a 24 h TTL: not tested, so I make no claim about whether it would fail.
 
 **Next**
 
+- Merge PR #215 once all checks are green.
 - Find the cause of the 40 min checkpoint slowdown (check GC logs / host load for that window).
 
 **Takeaway**
 
-The 30 h soak run confirmed the dedupe with a 24 h TTL: the window sum matched exactly (64,800,060), nothing restarted and nothing leaked. The predictions held: 311.8 MB of state against ~310 MB, a heap floor of 887–915 MB against 880–910 MB, and checkpoints that do not depend on state size in this range. Open: the cause of one 40 min checkpoint slowdown, and the results still have to be committed to `docs/benchmarks/`.
+The 30 h soak run confirmed the dedupe with a 24 h TTL: the window sum matched exactly (64,800,060), nothing restarted and no growth showed in the plateau. The predictions held: 311.8 MB of state against ~310 MB, a heap floor of 887–915 MB against 880–910 MB, and checkpoints that do not depend on state size in this range. Open: the cause of one 40 min checkpoint slowdown.
 
 ---
 

@@ -7,6 +7,75 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 6, 2026
+
+**FeatureForge | Soak Test: 30 h Run Passed, Predictions Compared with Measurements**
+
+The 30 h soak run finished at 17:23 with exit code 0 and `result = ok`. All 9 checks passed, 0 restarts, 0 exceptions, 0 late events. 1,080,001 unique events and 21,601 deliberate redeliveries went in, and `sum_expected = sum_observed = 64,800,060`. The dedupe holds with a 24 h TTL.
+
+**Flink | 30 h Soak Result (24 h TTL, 6,144m TaskManager)**
+
+- Run: 11:22 (Dec 5) → 17:23 (Dec 6), 10,544 samples, all in state `RUNNING`.
+- Consumer lag: median 64, p99 114, max 123.
+- Checkpoints: median 1,209 ms, p99 1,865 ms, max 2,341 ms (interval 10 s).
+- Freshness: median 632 s, range 601–663 s.
+- State: grew linearly at ~3.4–3.6 kB/s up to 311.8 MB, then flat (slope of the last 4 h: 121 B/h).
+- Heap: sawtooth peaks up to 2,060 MB, but the lower envelope was only ~0.9 GB at the plateau; slope of the last 4 h: −11 MB/h.
+- Container memory: max 4,062 MB, slope of the last 4 h: +5 MB/h, so no leak is visible.
+
+**Flink | Predictions vs. Measurements**
+
+| What | Predicted | Measured |
+|---|---|---|
+| State at plateau | ~310 MB | 311.8 MB |
+| Plateau start | ~11:22 on Dec 6 | state stopped growing at minute 1,440 (growth 206 / −166 / 166 B/s) |
+| Heap lower envelope at plateau | 880–910 MB | 887–915 MB |
+| All containers together | < 7.2 GiB | ~5.7 GiB of 7.75 GiB |
+| Checkpoint duration at 300 MB | ~2 s (my extrapolation) | ~1.2 s, no dependence on state size from 0.25 to 312 MB |
+
+**What I Got Wrong Along the Way**
+
+- Heap per state byte: first guess 1.3–3.3×, a regression at ~2.5 h gave 5.8×, the later trend settled at ~2–3 MB heap per MB state.
+- Explaining heap spikes (817 MB, 857 MB) with "no GC in that window" was wrong: Grafana showed a sawtooth every ~2 minutes. Old garbage that is only cleaned up later is the more likely cause (not verified).
+- A 40 min period of slightly slower checkpoints (~1,380 ms instead of ~1,205 ms, Dec 6 around 09:10–09:50) has no explanation yet.
+
+**Flink | Capacity Rule for This Workload**
+
+- State size ≈ events per second × TTL × ~345 B per dedupe key + ~11 MB base.
+- At 10 events/s and 24 h TTL: 864,000 keys → ~298 MB, measured 311.8 MB.
+- Live heap need ≈ 0.9 GB at that state size (HashMapStateBackend), about 2–3 MB heap per MB of serialized state.
+- The default TaskManager task heap is 915 MB, so it would have been at the limit with no room for the GC sawtooth (conclusion from the numbers, not tested).
+
+**Linux / Docker | Long-Run Operations**
+
+- A small wait script (`pgrep` loop + report check + `--force-recreate` of the TaskManager) started the 30 h run on its own after the 3 h run.
+- Afterwards restored the default TaskManager with `docker compose up -d --force-recreate --no-deps taskmanager`.
+- `docker stats --no-stream` plus the CSV script every few hours was enough to monitor the whole run.
+
+**What I Understood**
+
+- Write down predictions before the data arrives, then compare: it caught three wrong assumptions.
+- A heap sawtooth peak says nothing about the need, the lower envelope over many buckets does.
+- A report with `result = ok` is the start of the analysis, not the end.
+
+**Relevance to Core Goal**
+
+Capacity planning for stateful stream jobs (state size per key, TTL, heap sizing, checkpoint behaviour) is core work for a Data & Feature Infrastructure / ML Platform Engineer. This run gave me measured numbers instead of guesses.
+
+**What I Deliberately Skipped**
+
+- RocksDB state backend: not needed at 312 MB, worth testing only if the state grows by a factor of several.
+
+**Next**
+
+- Find the cause of the 40 min checkpoint slowdown (check GC logs / host load for that window).
+
+**Takeaway**
+
+The 30 h soak run confirmed the dedupe with a 24 h TTL: the window sum matched exactly (64,800,060), nothing restarted and nothing leaked. The predictions held: 311.8 MB of state against ~310 MB, a heap floor of 887–915 MB against 880–910 MB, and checkpoints that do not depend on state size in this range. Open: the cause of one 40 min checkpoint slowdown, and the results still have to be committed to `docs/benchmarks/`.
+
+---
+
 ## December 5, 2026
 
 **FeatureForge | Soak Test: 3 h Run Passed, 30 h Run in Progress**

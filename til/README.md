@@ -7,6 +7,95 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 7, 2026
+
+**FeatureForge | Compaction of the Event Table, Tags that Keep the Snapshots of a Dataset, and a Day of Runbooks, Drills and Soak Records**
+
+Eight PRs merged today, #216 to #223, and all 11 checks of the last PR are green. The two PRs I worked on in detail in the evening belong to ADR-020: the compaction of the settled days of the Iceberg event table (#222) and the tags with which a dataset keeps the snapshots it reads (#223). The expiry of snapshots, the next step of the ADR, is not built yet. The first CI run of #222 failed on a name collision between two test files.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #216 | `b0477cd` | docs: record the 30 h soak of the generic Flink job in STATUS, ARCHITECTURE, README and CHANGELOG |
+| #217 | `2126328` | docs(bench): record the recurring slow checkpoint periods of the 30 h soak and what was ruled out |
+| #218 | `3c7b043` | docs(runbooks): add the slow store and the spec rollback, with the Redis baseline of the dev stack |
+| #219 | `494fcec` | docs: count the new runbooks and move the rollback drill into Next |
+| #220 | `c9572de` | feat(drills): add a rollback scenario to the spec upgrade drill |
+| #221 | `246f8d3` | docs: bring DESIGN and the blueprint to ADR-017 and test their ADR coverage |
+| #222 | `2e74fe5` | feat(streaming): compact the settled days of the event table with Spark (ADR-020) |
+| #223 | `60def70` | feat(datasets): tag the snapshots a dataset pins and list and remove the tags (ADR-020) |
+
+**Feature | Compaction of the Settled Days (#222)**
+
+- ADR-020 decides the maintenance of the Iceberg event and history tables. This PR builds the first step: `python -m featureforge.streaming.table_maintenance` rewrites the small files of every UTC day before today with Spark. The current day stays alone, because the writer appends to it.
+- The compaction removes no snapshot, so a dataset pinned at a snapshot stays readable. `--dry-run` lists the settled days that hold enough files and changes nothing. The command is manual.
+- The integration test (`tests/integration/test_table_maintenance.py`, SQLite profile, three tests, about 16 s) checks that rows and a pinned snapshot are equal before and after the compaction (11 files become 5, the three files of the current day stay), that `--dry-run` lists 2026-01-01 with 5 files and 2026-01-02 with 3 files, and that a writer which loaded the table before the compaction appends afterwards without loss or duplicate. The test asserts that the writer's table handle is stale first. PyIceberg logs `Commit failed due to a concurrent update, retrying (1/4)` and the append succeeds.
+- The test is registered in the Redis and Spark job and in `required_suites` of `ci.yml`.
+
+**Benchmark | What the Compaction Buys (#222)**
+
+- `scripts/benchmark_event_append.py --sizes 100000 --days 30 --appends-per-day 10 --compact`, one MacBook, random ids.
+
+| Measure | Before | After |
+|---|---|---|
+| Data files | 300 | 31 |
+| Append of 1,000 new events | 1.19 s | 0.20 s |
+| Duplicate lookup | 1.11 s | 0.12 s |
+
+- The compaction took 6.1 s including the start of Spark.
+- Control with 30 files from one append per day: 0.14 s for new events and 0.13 s for duplicates. The 0.06 s that remain after the compaction are in the write, because the lookup is as fast as in the control. The cause is not measured.
+- The cost of the append follows the number of data files, because `EventLog.append` reads every data file to look up the event ids.
+
+**Feature | Tags for Datasets (#223)**
+
+- ADR-020 decides that a dataset tags the snapshots it pins, so that the expiry keeps them. `build-training-dataset` now creates a tag `dataset-<12 hex digits of a random UUID>` on the pinned snapshot of each table before it builds the dataset, and names the tag in the manifest as `pin_tag`. A failed build removes the tags again.
+- `python -m featureforge.streaming.snapshot_tags list --root ROOT` shows each dataset tag with its table and snapshot id. `remove --root ROOT --tag NAME` removes one from every table that carries it, and `--dry-run` changes nothing. Both need no Spark, and they touch only tags named `dataset-<12 hex digits>`, never `main` or another reference.
+- The ADR changed in the same PR. It named the tag after the manifest hash and set it after the manifest is written. The hash exists only after the manifest is written, and a long build must not lose its snapshot meanwhile, so the tag is set before the build and named by a UUID.
+- Each dataset owns its tag. A rebuild at the same snapshot gets a tag of its own, and removing one dataset does not unprotect another.
+- The manifest version stays 1: the field is optional, and the loader reads only `manifest_version`, `columns` and the files.
+- Tests: `tests/unit/test_snapshot_tags.py` (11 tests, fake tables) and `tests/integration/test_cli_training_dataset.py` (13 tests, SQLite profile). Two runs at one snapshot give two tags. The commands list and remove them on a real catalog, including the argument parsing, the output and the exit code 1 for an unknown tag. The history table of `published_as_of` carries the tag on the snapshot of the manifest.
+- Local checks: `ruff check` and `ruff format --check` on 364 files, `mypy src` on 78 files, the unit suite with 1,679 passed in 88.5 s, the two touched integration files together with 16 passed in 46.2 s. The squash commit changes 11 files (405 insertions, 30 deletions).
+
+**Documentation and Drills (#216 to #221)**
+
+- #216 and #217 record the 30 h soak of the generic Flink job in STATUS, ARCHITECTURE, README and CHANGELOG, and the recurring slow checkpoint periods of that soak with what was ruled out.
+- #218 adds two runbooks, the slow store and the spec rollback, with the Redis baseline of the dev stack. #219 counts the new runbooks and moves the rollback drill into Next.
+- #220 builds that drill: the spec upgrade drill got a rollback scenario.
+- #221 brings DESIGN and the platform blueprint to ADR-017 and adds a test of their ADR coverage.
+- The figures of the soak and of the baseline are in the PRs.
+
+**Testing | What Went Wrong on the Way**
+
+- The first CI run of #222 failed at collection. Pytest imports test modules by file name, and `tests/unit/test_table_maintenance.py` and `tests/integration/test_table_maintenance.py` shared one name, so a session over both directories failed. The fix renames the unit test to `test_table_maintenance_statements.py` and adds `tests/unit/test_unique_test_module_names.py`, a guard that fails locally when two test modules share a file name. The guard failed before the rename and named both paths, and a mixed run of both files plus the doc index test then passed with 19 tests in 17.5 s.
+- A `grep` with an unquoted `--include=*.md` failed in zsh with "no matches found", because the shell expands the glob first. The next `grep` with the same flag failed the same way, until the pattern had quotes.
+- Two existing tests failed after the tags went in. Both compared manifests, and `pin_tag` is new and differs per dataset by design. One test now ignores `pin_tag` next to `events`. The test of the rebuild asserts that the tags of the two datasets differ and that the rest of the manifest is equal.
+- My first patch of the tests failed with `Unexpected indentation` at line 204. Pytest prints the source lines of a traceback shifted by four characters, and I took the indentation from there: 8 spaces instead of 4.
+- The test of the rollback after a failed build could pass without any code, because an empty set of tags is also what a build without tags leaves. I switched the removal off and the test failed, so the test checks what it claims.
+
+**What I Deliberately Skipped**
+
+- The expiry of snapshots, the tags for the history tables, the removal of orphan files, a scheduler and metrics for the number of files. ADR-020 decides them, and the expiry comes only after the tags, because an untagged pinned snapshot would expire.
+- The time of the snapshot in the list of tags. The list shows the snapshot id, and the ADR says so now.
+- A CLI test with two features. That the tags of several tables are set all or none is checked on fake tables only, and the PR says so.
+- The cause of the 0.06 s that remain in the write after the compaction.
+
+**What I Understood**
+
+- Pytest imports test modules by file name. Two files with the same name in two directories break a session over both, and a guard test of 14 lines catches it before CI does.
+- A test that passes without the code is no test. Switching the code off for one run shows whether the test sees it.
+- Order follows data: the hash of the manifest exists only after the manifest is written, so a tag that must exist before the build cannot be named by it.
+- Ownership beats sharing: a tag per dataset costs a little storage, and a tag derived from the pinned snapshots would let one removal unprotect another dataset.
+- A new field can weaken an old guarantee. The manifest of a rebuild was equal to the first one, and now it is equal except for `pin_tag`. I decided that on purpose and wrote it into the test.
+- A snapshot that a tag points to is kept, and a tag has no maximum age unless one is set. The expiry stays safe for pinned datasets only if the tags exist.
+- Do not take indentation from a traceback, and quote a glob in zsh before a tool sees it.
+
+**Takeaway**
+
+The event table has a manual compaction: 300 files become 31, and the append of 1,000 new events falls from 1.19 s to 0.20 s on one MacBook. A dataset now tags the snapshots it reads before it is built, names the tag in its manifest, and a command lists and removes the tags. ADR-020 says the same as the code. The expiry of snapshots is the next step. Open: the expiry, the tags for history tables, the removal of orphan files.
+
+---
+
 ## December 6, 2026
 
 **FeatureForge | Soak Test: 30 h Run Passed, Predictions Compared with Measurements**

@@ -7,6 +7,95 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 8, 2026
+
+**FeatureForge | The Table Maintenance of ADR-020 Is Complete: Expiry, Orphans, Measurement, History Tables, Pushgateway, Alerts and a Metaflow Flow**
+
+Nine PRs merged today, #224 to #232, and all 11 checks of each PR are green. All of them belong to ADR-020. Yesterday the event table got a compaction and tags for datasets. Today the rest of the maintenance followed: the expiry of snapshots, the removal of orphan files, a measurement of every run, the same maintenance for a history table, an export of the measurement to a Pushgateway, two alerts on that export, and a Metaflow flow that runs the command for several tables.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #224 | `8a4ac19` | feat(streaming): expire the snapshots of the event table on request and keep the tagged ones (ADR-020) |
+| #225 | `97b6a3a` | feat(streaming): tag the snapshots of a dataset built before the tags with adopt (ADR-020) |
+| #226 | `a11ece5` | feat(streaming): list or delete the orphan files of the event table on request (ADR-020) |
+| #227 | `086e7df` | feat(streaming): report the data files and snapshots before and after a maintenance run (ADR-020) |
+| #228 | `76c8475` | feat(streaming): maintain one history table with --history-table (ADR-020) |
+| #229 | `4d73fce` | docs(adr): remove a stray word from the second change of ADR-020 |
+| #230 | `c75a1ca` | feat(maintenance): push the run's file counts to a Pushgateway |
+| #231 | `58d5756` | feat(maintenance): alert when the table maintenance stops succeeding or its Pushgateway is down |
+| #232 | `fe60208` | feat(maintenance): run the table maintenance as a Metaflow flow |
+
+**Feature | Expiry, Adopt and Orphans (#224 to #226)**
+
+- `--expire` expires the snapshots of the event table that are older than `--expire-after-days`. It keeps the newest `--retain-last` snapshots and every snapshot that a tag points to. Without the flag the command expires nothing, and `--dry-run` lists the candidates and changes nothing.
+- A dataset built before the tags exist has no tag, and its pinned snapshot would expire after two days. `adopt` of `snapshot_tags` closes this gap: it tags the snapshots of such a dataset. Its dry run names the pin and sets no tag, and it refuses a snapshot that does not exist and tags nothing.
+- `--orphans list` lists the files in the table location that no snapshot references and that are older than `--orphan-older-than-hours`. `--orphans delete` removes them. A file younger than the window stays, and with `--dry-run` the command only lists, even when told to delete.
+- The order is fixed by the data: the compaction comes first, the expiry second, and the orphan removal last, because the old small files stay until the snapshots that use them expire.
+- Integration tests on the SQLite profile: the expiry keeps a tagged snapshot and its rows and removes the same snapshot without a tag. An adopted dataset survives the expiry. The orphan removal deletes only the stray file and keeps every file of the table.
+
+**Feature | Measurement and History Tables (#227, #228)**
+
+- `--measure` counts the data files, the files that any snapshot holds, and the snapshots before the first step and after the last, and prints both. The count only reads, so a dry run does not change it.
+- The measurement showed what the compaction does not do: the data files fall, but a snapshot is added and the files held by snapshots grow. The storage comes back only when the expiry and the orphan removal run.
+- `--history-table NAME` runs the compaction, the expiry, the orphan removal and the measurement on one history table instead of the event table. The compaction there works on `published_at`. A run without the option leaves the history table alone.
+- #229 removes a stray word from the second change of ADR-020. It changes no code.
+
+**Feature | Pushgateway and Alerts (#230, #231)**
+
+- #230: `--pushgateway HOST:PORT` pushes the duration, the time of the last success and, with `--measure`, the counts to a Pushgateway when the run ends. A dry run pushes nothing. A failed push prints a warning and does not fail the run.
+- The tests use a small HTTP server that keeps the method, the path and the body of every push. They check that the run pushes its measurement, that a dry run and a run without the option push nothing, and that a gateway that is down does not fail the run.
+- #231 adds the group `maintenance` to `alerts.yml` with two warnings. `TableMaintenanceStale` fires when `time() - featureforge_table_maintenance_last_success_timestamp_seconds` is above 172800 s for 10 minutes. `PushgatewayDown` fires when the gateway cannot be scraped for 2 minutes and could be scraped within the last day. Both thresholds are starting values and no SLO.
+- A plain `absent(...)` would fire in every fresh stack that never ran the maintenance, so `PushgatewayDown` needs a gateway that was up within the last day. `TableMaintenanceStale` needs no `absent`, because the Pushgateway keeps the last value and a stopped maintenance shows as a growing age.
+- Each alert has a runbook (`table-maintenance-stale.md`, `pushgateway-down.md`) and an entry in `docs/observability.md`. ADR-020 no longer says that an alert on the metrics is not built.
+- Limits, written into the runbooks: a table that was never maintained raises nothing. The compose service sets no persistence file, so a restart of the Pushgateway drops the last values and `TableMaintenanceStale` ends without a new run. A gateway that stays down for longer than a day is no longer reported.
+- Evidence: `promtool check rules` reports 14 rules, `promtool test rules` succeeds with 4 new cases, and `tests/integration/test_prometheus_rules.py` passes with 3 tests against the running Prometheus.
+
+**Feature | Metaflow Flow (#232)**
+
+- `flows/table_maintenance.py` runs the command with `--measure` for the event table and for every table of `--history-tables`, one after the other. The flow holds no logic of its own, like `flows/train_from_dataset.py` (ADR-018). It never passes `--expire` or `--orphans`.
+- A failing table does not stop the others. The step collects the errors, maintains every table, and then fails with the list. The compaction is idempotent, so a repeated run is safe.
+- A report with `pushgateway: false` prints a warning. The flow does not fail the run for it, because the command does not either. `TableMaintenanceStale` stays the check on the whole chain.
+- I chose Metaflow over Airflow because the repository already has Metaflow in the `ml` extra, and `docs/aws-production-profile.md` names AWS Batch and Step Functions with EventBridge for schedules. Airflow appears in neither file. The flow has no `@retry`, because retries belong to the scheduler, which is not built.
+- Two integration tests in the existing `test_table_maintenance.py`: the flow compacts the event table and a history table and pushes both, and a missing history table fails the run after the event table is compacted.
+- `ci.yml`: the job `serving-integration` now installs the extra `ml`. `DESIGN.md` and ADR-020 name the flow.
+
+**Testing | What Went Wrong on the Way**
+
+- The first run of the integration test for the alert rules failed, because the running Prometheus had not loaded the new rules. After `docker compose restart prometheus` the 3 tests passed.
+- My first three mutations of `alerts.yml` all reported KILLED, but two of them also changed existing rules, so the result proved nothing about the new tests. I restored the file and mutated only the group `maintenance`: `for` of both alerts, the stale threshold, the was-up condition and the job selector. All five were killed, and a `finally` block restored the file from a backup. `git diff --stat` afterwards showed the 23 lines of the PR.
+- A patch description for #231 named more files than the patch changed. `git status` and `git diff --stat` showed the real scope, so the PR text follows the diff and not the description.
+- `ci.yml` of the job `serving-integration` had no `ml` extra, and its report check fails on every skipped test. The new flow tests skip without `metaflow`, so CI would have failed. I found it by reading the install line before the push.
+- `ruff format` reflowed one call in the test file.
+- The first `grep` of the day with `--include=*.py` failed in zsh with "no matches found", the same error as yesterday. The glob needs quotes before the shell sees it.
+- The checks of #230 once failed in the build of `jobmanager` with an apt 404 from `security.ubuntu.com`. The checks of #230 show 11/11 now.
+- Local checks of #231: `ruff check` and `mypy src` on 79 files clean. `tests/unit` with the two maintenance integration files passed with 1,749 tests in 259 s. For #232 I ran `test_table_maintenance.py` (30 passed in 182 s) and the doc and ADR tests (19 passed). The full run is left to CI.
+
+**What I Deliberately Skipped**
+
+- An Airflow DAG. The repository has no Airflow, and a second orchestrator next to Metaflow would need its own extra and its own test.
+- A scheduler that starts the flow, and a real run on AWS Batch or Step Functions. The flow has run only as a local process.
+- A Grafana panel for the file counts and a persistence file for the Pushgateway.
+- A CHANGELOG entry for the Pushgateway, the alerts and the flow. The file has none yet.
+- `--orphans delete` in the flow. A deletion should not run unattended before a scheduler and a review of the window exist.
+
+**What I Understood**
+
+- A new alert needs a rule for "never ran". `absent(...)` fires in every fresh stack, and a condition "was up within the last day" fires only for a gateway that existed.
+- A Pushgateway keeps the last value, so a stopped job shows as a growing age. Without a persistence file a restart drops the value, and the alert ends without a new run, which is a blind spot to write down.
+- A mutation test must change only the code under test. A KILLED from a neighbouring rule proves nothing about the new test.
+- A compaction frees no storage by itself. The measurement shows fewer data files, one more snapshot and more files held by snapshots, until the expiry and the orphan removal run.
+- A test that skips without an extra can fail the CI when the report check treats a skip as an error. Read the install line and the report check before the push.
+- The choice of an orchestrator follows the repository and its documented production path, not the longest list of tools.
+- Compare the description of a patch with `git status` before I trust it.
+
+**Takeaway**
+
+The maintenance of the Iceberg tables is complete as a manual command and as a flow: compaction, expiry that keeps tagged snapshots, orphan removal, a measurement of every run, the same for a history table, an export to a Pushgateway, and two alerts that tell when the maintenance stops succeeding. ADR-020 says the same as the code. Open: a scheduler that starts the flow, a real run on AWS, a Grafana panel for the file counts, a persistence file for the Pushgateway.
+
+---
+
 ## December 7, 2026
 
 **FeatureForge | Compaction of the Event Table, Tags that Keep the Snapshots of a Dataset, and a Day of Runbooks, Drills and Soak Records**

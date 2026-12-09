@@ -7,6 +7,85 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 9, 2026
+
+**FeatureForge | Composite Keys Proven, Docs Match the Code, and a Publish Latency Benchmark That Found a Load Generator Bug**
+
+Six PRs merged, #233 to #238 (#238 landed after midnight on December 10 and belongs to this day), and all checks are green. The first two PRs close gaps between claims and evidence: composite keys in the backfill paths now have tests that fail when the code is wrong, and the documents state the real number of alert rules and drill reports. The last PR adds a benchmark for the latency from the event to `published_at` per parallelism, and the benchmark first failed because of its own load generator.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #233 | `5d6d540` | test(backfill): prove that the Spark backfill and backfill-spec handle a composite key |
+| #234 | `5a0c9a7` | docs: state 14 alert rules and 7 drill reports, and test the counts |
+| #235 | `662676e` | docs: add the maintenance changes to the CHANGELOG and bring STATUS up to date |
+| #236 | `5fb5d81` | build: raise the lower bounds of five dependencies to tested versions |
+| #237 | `e0be2b6` | docs: record the Feast batch path as a labelled baseline (ADR-021) |
+| #238 | `793d2d9` | bench: measure the publish latency per parallelism |
+
+**Testing | Composite Keys in the Backfill (#233)**
+
+- `tests/unit/test_spec_spark_backfill.py` and `tests/unit/test_cli_backfill_spec.py` prove that the Spark backfill and `backfill-spec` handle a composite entity key.
+- Both tests were checked with a mutation. Joining the Spark path on the first key only gave a wrong value (3 instead of 2). Reading only the first key in the CLI reader failed with `KeyError: 'content_id'`. A test that survives such a change would prove nothing.
+- STATUS was corrected in the same PR. The generic Flink job still does not support composite keys, and the documents say so.
+- Evidence: 22 tests passed for the PR, and the later run of `pytest -m "not integration"` gave 1751 passed, 227 deselected, 2 warnings.
+
+**Docs | Counts That Match the Code (#234, #235)**
+
+- #234 aligns the documents with 14 alert rules and 7 recovery drill reports and adds a test that counts both, so a new rule or report fails the test until the documents follow. The run of the suite gave 1751 passed, 227 deselected, 2 warnings in 93.71 s.
+- #235 adds the maintenance work of December 8 to the CHANGELOG: #228 `--history-table`, #230 `--pushgateway`, #231 `TableMaintenanceStale` and `PushgatewayDown`, and #232 `flows/table_maintenance.py`. It sets the STATUS date to 2026-12-09 and updates the overview of the event fact store. The detail section further down in STATUS was not checked in this PR.
+- Evidence for #235: 46 selected tests passed (1691 deselected, 2 warnings) and `ruff` reported nothing.
+- #236 raises the lower bounds of five dependencies to tested versions. #237 records the Feast batch path as a labelled baseline (ADR-021). Both were merged with green checks.
+
+**Feature | Publish Latency per Parallelism (#238)**
+
+- `scripts/benchmark_publish_latency.py` runs the generic job for one spec (`fixtures/specs/user_play_count_1h_wm10s.yaml`, watermark delay 10 s) at parallelism 1, 2 and 4. For every level it restarts the TaskManager, creates a fresh set of topics, submits the job, sends events at a constant rate, runs the materializer and measures the time from the event to `published_at`. It reports the Flink side separately.
+- Result file: `docs/benchmarks/publish-latency-rate10-f49d099.json`. Setup: 10 events/s, 5 minutes of load, 120 s warm-up, one run per level, one laptop.
+
+| Parallelism | Records | p50 | p95 | p99 | max | Flink side p50 |
+|---|---|---|---|---|---|---|
+| 1 | 1974 | 4.27 s | 5.59 s | 5.80 s | 5.82 s | 3.17 s |
+| 2 | 1956 | 4.09 s | 5.43 s | 5.60 s | 5.63 s | 3.19 s |
+| 4 | 1980 | 6.64 s | 7.98 s | 8.14 s | 8.15 s | 5.57 s |
+
+- Parallelism 1 and 2 are within noise of each other. Parallelism 4 is about 2.4 s slower at p50, and the increase is already visible on the Flink side. The cause is not established.
+- The numbers are one measurement on one laptop with one run per level, not a guarantee.
+
+**Testing | What Went Wrong on the Way**
+
+- The first recorded run at 10 events/s gave one good result for parallelism 1 and a timeout for parallelism 2 and 4 (`Timed out waiting for a feature record`). The jobs were RUNNING for minutes and published nothing.
+- The cause was the load generator. `publish` came from `scripts/drill_taskmanager_loss.py` and always wrote to partition 0. At parallelism 2 and 4 the other source subtasks stayed empty, the job has an idleness timeout but it is off by default, and so the watermark of the empty subtasks held back every window. I proved it by reading `produce`, `publish` and the job arguments, and not by a guess.
+- The fix spreads the users over all input partitions, with a user always on the same partition, and reports failed sends. The check was `input_per_partition`: `[601, 600]` at parallelism 2, `[751, 750, 750, 750]` at parallelism 4. The idleness timeout stays off, because it would hide an empty partition and a parallelism test needs load on all of them.
+- My first diagnostic run was invalid. It ran while another benchmark was still running on the same cluster, and the TaskManager restart of one run disturbed the other. I had also misread a blank line of `tail -8` as an aborted run. Only one benchmark may run on the cluster.
+- The next test failed with `no history rows after the warm-up`. The load lasted 2 minutes and the default warm-up is 120 s, so nothing was left to measure. A run with `--minutes 4 --warmup 30` worked.
+- `ruff` reported the now unused import of `publish` (F401).
+- The first recorded file contained two failed runs. It was removed in a second commit, and the history stays on purpose, because the new file and its `commit` field refer to `f49d099`.
+- An unquoted glob (`--include=*.py`, `flink-jobs/*.py`) failed in zsh again with "no matches found".
+
+**What I Deliberately Skipped**
+
+- The run at 50 events/s with repeats. The script supports it, planned for tomorrow.
+- A search for the cause of the slower parallelism 4. A hypothesis (a slower watermark with about 2.5 events/s per partition, or the load of the laptop) is not a result.
+- A line for the benchmark in the CHANGELOG and in STATUS.
+- A composite key in the generic Flink job.
+
+**What I Understood**
+
+- A load generator is part of the system under test. If it sends everything to one partition, a parallelism benchmark measures a stalled watermark and not the job.
+- A job in RUNNING state proves nothing about output. The watermark of one empty source subtask holds back every window of the job.
+- An idleness timeout removes the symptom. A benchmark that needs load on every partition should not rely on it.
+- A mutation must break the exact behaviour a test claims, as the wrong join key and the wrong reader key did for the composite keys.
+- A count in a document drifts from the code unless a test counts it.
+- Only one measurement may run on a shared cluster, and a warm-up longer than the load leaves an empty result.
+- Read the output of `tail` before drawing a conclusion from a blank line.
+
+**Takeaway**
+
+The composite key is proven in both backfill paths, the documents state the counts of the code and a test keeps them equal, and the publish latency is measured at parallelism 1, 2 and 4: about 4.3 s, 4.1 s and 6.6 s at p50 on one laptop. The benchmark also showed that a load generator can look like a job that does not scale. Open: the cause of the slower parallelism 4, a run at 50 events/s, a CHANGELOG entry for the benchmark, composite keys in the generic Flink job.
+
+---
+
 ## December 8, 2026
 
 **FeatureForge | The Table Maintenance of ADR-020 Is Complete: Expiry, Orphans, Measurement, History Tables, Pushgateway, Alerts and a Metaflow Flow**

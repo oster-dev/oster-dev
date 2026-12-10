@@ -7,6 +7,106 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 10, 2026
+
+**FeatureForge | Composite Entity Keys from ADR to Proof, and a Benchmark at 40 and 50 Events per Second**
+
+Eleven PRs merged, #246 to #256 (#255 and #256 landed after midnight on December 11 and belong to this day). The checks of #246 to #254 show 11/11 on the commit page. For #255 the commit page shows no check count, and #256 was still running (1/11) when I looked. The day has two parts. First a benchmark that shows where the publish latency stops being a latency and becomes a backlog. Then ADR-022 for composite entity keys on the streaming path, as a chain of small PRs from the decision to an end-to-end proof against the Spark backfill.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #246 | `1f8c558` | bench: record the publish latency at 40 and 50 events per second |
+| #247 | `d0c96cf` | docs: decide composite entity keys on the streaming path (ADR-022) |
+| #248 | `d29af8d` | feat: encode and decode the entity value of a spec with several keys (ADR-022) |
+| #249 | `71b735b` | feat: decode records of a spec with several entity keys (ADR-022) |
+| #250 | `d82e643` | feat: plan the Flink job for a spec with several entity keys (ADR-022) |
+| #251 | `1347b05` | feat: store records of a spec with several entity keys in Redis (ADR-022) |
+| #252 | `ba4f3ed` | feat: serve features of a spec with several entity keys from Redis (ADR-022) |
+| #253 | `c4b25a6` | feat: materialize records of a spec with several entity keys to Redis (ADR-022) |
+| #254 | `14ee097` | feat: run the generic Flink job for a spec with several entity keys (ADR-022) |
+| #255 | `902e461` | test: compare the Flink output of a spec with several entity keys with the Spark backfill (ADR-022) |
+| #256 | `4805259` | docs: mark ADR-022 as accepted and update the composite-key status |
+
+**Benchmark | Publish Latency at 40 and 50 Events per Second (#246)**
+
+- The PR adds `docs/benchmarks/publish-latency-rate40-3307389.json` and `publish-latency-rate50-793d2d9.json`, the entries in `CHANGELOG.md` and `STATUS.md`, and the text in `docs/benchmarks-streaming.md`.
+- At 50 events/s, two runs per level, the Flink-side p50 shows which parallelism keeps up:
+
+| Parallelism | Flink p50 (run 1 / run 2) | End to end (run 1 / run 2) | State |
+|---|---|---|---|
+| 1 | 135.2 s / 142.4 s | 136.4 s / 193.4 s | overloaded |
+| 2 | 63.2 s / 54.9 s | 74.3 s / 58.1 s | overloaded |
+| 4 | 9.2 s / 7.4 s | 10.4 s / 7.9 s | keeps up |
+
+- The throughput file `stream-parallelism-c7e6f02.json` gives 23.7, 37.9 and 60.8 events/s for parallelism 1, 2 and 4. That fits the table: 23.7 and 37.9 are below the input rate of 50, 60.8 is above it.
+- At 40 events/s and parallelism 4 the stored Flink p50 values are 7.77 s and 6.81 s. A further diagnostic run gave 5.28 s and is not stored.
+- At 10 events/s and parallelism 4 the first run gave 5.57 s and the repeat 3.09 s. The cause of the spread is not established.
+- In the second run at parallelism 1 the materializer started 167 s after the load began, so only 1000 records were measured.
+- Both sinks run `AT_LEAST_ONCE`. The hypothesis that the latency comes from waiting for a checkpoint is excluded. There is no confirmed cause of the variation.
+- Evidence: `1751 passed, 227 deselected, 2 warnings` locally, `ruff check .` clean. Branch `bench/publish-latency-rate50` was deleted locally and remotely.
+
+**Design and Feature | Composite Entity Keys (ADR-022, #247 to #254)**
+
+- #247 decides the design before any code. A spec can name several keys, and the reference implementation and the Spark backfill already accepted them, while the generic Flink job, the record contract and the Redis store rejected them. ADR-008, ADR-009 and ADR-013 had left it open, and ADR-017 named it a separate step.
+- The key decisions: for one key the entity value stays the raw value, so existing Redis keys do not change. For several keys it is the key values as text, each percent-encoded with no safe characters, joined with `:`. The encoding is reversible, because a `:` inside a value is encoded. The order of `entity` in the spec is the order of the keys, and changing the order or the set of keys needs a new spec version.
+- Scope: the generic Flink job, the record contract, the Redis store and the Redis serving reader accept composite keys. The Cassandra store and reader and the `published_as_of` mode (ADR-014) keep one key and keep rejecting composite specs.
+- The chain of small PRs followed the decisions: the encoding module (#248), the record decoder (#249), the Flink plan (#250), the Redis store (#251), serving (#252), the materializer (#253) and the generic job (#254).
+- The plan and the spec store accept several keys only with the opt-in `composite_keys=True`. The default keeps rejecting them, so `test_composite_key_is_rejected` in `tests/unit/test_spec_flink_plan.py` stays valid.
+- #247 first had four failing index tests. README, STATUS, ARCHITECTURE and DESIGN were added, and CI then found that `docs/PLATFORM_BLUEPRINT.md` was missing ADR-022 too.
+
+**Testing | Proof against the Spark Backfill (#255)**
+
+- Decision 8 of the ADR demanded an end-to-end test that compares the Flink output of a composite spec with the Spark backfill. The test sends nine valid events (one of them twice), one invalid JSON and one payload without the required fields through validation, the generic job and the materializer into Redis.
+- The event writer reports `duplicate == 1`, `rejected_invalid_json == 1` and `rejected_event_contract_violation == 1`, and the event table holds 8 rows.
+- The expected values are hand-calculated for four (user, content) pairs: 2 and 1 at 12:29, 1 at 12:44 and 3 at 12:29. The pair with a play at 10:15 outside the last window also checks the window boundary.
+- The test reads Redis with `encode_entity_value`, then runs `backfill_spec` on the pinned snapshot at the stored observation times and requires the same count for every pair.
+- Evidence: `2 passed in 34.44 s` and, after the lint fix, `2 passed in 30.27 s`. `ruff`, `ruff format --check` and `mypy` clean, `tests/unit/test_ci_coverage.py` 3 passed. The test lives in the existing file, so the CI list did not change.
+
+**Docs | ADR-022 Accepted and the Stale Statements (#256)**
+
+- #256 sets the ADR to Accepted and states in decision 6 that the Flink plan and the spec store accept a composite spec only with the opt-in `composite_keys=True`. My first reading of that decision ("the Redis reader stays as it is") was too short.
+- A search through STATUS, ARCHITECTURE, DESIGN and PLATFORM_BLUEPRINT found five statements that still said the streaming path rejects composite keys, and the diagram in ARCHITECTURE still listed them as in progress.
+- The paragraph about the generic Flink job in ARCHITECTURE was stale beyond composite keys. It said the plan supports `count` only, while `SUPPORTED_OPS` has count, sum, avg, min, max, `last_k` and `approx_distinct` since ADR-017. It was rewritten from the code in `flink_plan.py`.
+- `user_content_affinity_7d` stays open, and so do Cassandra and `published_as_of` for composite keys.
+- Evidence: `1787 passed, 229 deselected, 2 warnings` in 95.39 s and `ruff check .` clean.
+
+**Maintenance | Dependabot**
+
+- 11 open PRs, all from `dependabot[bot]`. #245 (fastapi), #241 (pyspark) and #240 (aws-cli) have failed checks, the other eight show `success`.
+- Failed jobs: #245 Flink Kafka-to-Redis shard 2/3, #241 all three Flink shards and the Redis/Feast serving integration, #240 the Redis/Feast serving integration. The causes are unknown, I did not read the logs.
+- #241 jumps to pyspark `>=4.3.0,<5.0` and is not merged without investigation.
+
+**Testing | What Went Wrong on the Way**
+
+- Ruff reported B905 twice for `zip()` without `strict=`. The `&&` chain stopped there, so formatting and the test did not run in that command. Both calls now use `strict=True`.
+- The fix with `sed -i` failed on macOS, because the BSD `sed` reads the next argument as the suffix and took the file name as a label. A Python replacement with a count check worked.
+- A plain `python -m pytest -q -x -v` also started the integration tests. After 5:31 minutes it stopped with 44 passed and one setup error in `test_feature_service_faults.py::test_a_slow_redis_gives_a_timeout_within_the_budget_and_recovers`. The cause is not established. The run with `-m "not integration"` was green.
+
+**What I Deliberately Skipped**
+
+- A search for the cause of the latency variation at 10 and 40 events/s.
+- The logs of the three failed Dependabot PRs.
+- The setup error of the Redis fault test.
+- `user_content_affinity_7d`, composite keys in Cassandra and in `published_as_of`.
+
+**What I Understood**
+
+- A benchmark with several levels shows where a system stops keeping up: the throughput limit (23.7, 37.9, 60.8 events/s) explains why 50 events/s overloads parallelism 1 and 2 and not 4.
+- A variation I cannot explain stays marked as open, and a hypothesis I excluded (the checkpoint wait) goes into the result as excluded.
+- Writing the decision first (ADR-022) makes the following PRs small: each of them changes one layer and refers to a numbered decision.
+- An opt-in flag with a rejecting default keeps the old rejection tests valid while the new path is added.
+- An end-to-end test against an independent implementation (the Spark backfill) proves more than a hand-calculated number alone. The test uses both.
+- A search through all documents for the old statement finds stale text, and a rewritten paragraph must come from the code, not from memory.
+- Without a marker, `pytest` starts the integration tests too, and the macOS `sed -i` needs a suffix argument.
+
+**Takeaway**
+
+Composite entity keys run on the generic Flink job, the record contract and the Redis path. The Redis values of a spec with two keys match the Spark backfill in an end-to-end test, and ADR-022 is Accepted with documents that match the code. The benchmark at 50 events/s shows parallelism 1 and 2 overloaded (Flink p50 above 50 s) and parallelism 4 keeping up (7.4 to 9.2 s). Open: the cause of the latency variation, three failed Dependabot PRs, the setup error of the Redis fault test, `user_content_affinity_7d`, and the CI result of #255 and #256.
+
+---
+
 ## December 9, 2026
 
 **FeatureForge | Composite Keys Proven, Docs Match the Code, and a Publish Latency Benchmark That Found a Load Generator Bug**

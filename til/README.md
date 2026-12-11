@@ -9,9 +9,9 @@ TIL Started: April 13, 2026
 
 ## December 11, 2026
 
-**FeatureForge | The Spark History Join and Backfill Measured up to 50 Million Rows**
+**FeatureForge | Spec Catalog, Alertmanager and the Spark History Join Measured up to 50 Million Rows**
 
-Seven PRs merged, #257 to #263; the commit page shows 11/11 for each. The work of this session is #262 (Alertmanager, merged in the morning) and #263 (a benchmark of the Spark history join and the Spark backfill). The rest of the day was the drive: three hours from Cologne to the Netherlands with two friends, so I stopped early and start again tomorrow morning at full speed. I am in Geesbrug until Sunday, December 13. The first impression is very good: a private hut in the woods with our own outdoor sauna and a whirlpool, a good place to recharge before the coming weeks.
+Seven PRs merged, #257 to #263, and the commit page shows 11/11 for each. The day has four parts: the runbook and alert documentation (#257), a read-only catalog over the specs from ADR to code (#258, #259), the serving CPU profile and the changelog (#260, #261), and the alert path through an Alertmanager (#262). The last part is a benchmark of the Spark history join and backfill at scale (#263). The evening was the drive: three hours from Cologne to the Netherlands with two friends, so I stopped early and start again tomorrow morning at full speed. I am in Geesbrug until Sunday, December 13. The first impression is very good: a private hut in the woods with our own outdoor sauna and a whirlpool, a good place to recharge before the coming weeks.
 
 **Commits Merged**
 
@@ -25,7 +25,26 @@ Seven PRs merged, #257 to #263; the commit page shows 11/11 for each. The work o
 | #262 | `6b46377` | feat: route the alerts of Prometheus through an Alertmanager to a webhook sink |
 | #263 | `056e723` | Benchmark the Spark history join and backfill up to 50 million rows |
 
-#257 to #261 are listed by title only; I did not work on them in this session. After the merge of #262 the local branch `feat/alertmanager` was deleted.
+**Docs | Runbooks and Alert Groups (#257)**
+
+- The documentation now states 17 runbooks and the third alert group.
+- A test checks the runbook count, so the number in the text cannot drift from the files without a failing check.
+
+**Design and Feature | Read-only Catalog over the Specs (ADR-023, #258, #259)**
+
+- #258 proposes ADR-023 before any code: a read-only catalog over the specs.
+- #259 implements it for the feature specs and the label specs. The catalog only reads; it does not change a spec.
+- The order is the same as for ADR-022 yesterday: the decision as its own PR first, then the code that refers to it.
+
+**Benchmark | CPU Profile of the Feature Service (#260)**
+
+- The PR profiles the CPU of the feature service per thread and per function (ADR-016), as a continuation of the serving benchmarks.
+- #261 then carries the serving profile into the changelog, together with the composite keys, the Feast baseline and the catalog.
+
+**Feature | Alerts through an Alertmanager (#262)**
+
+- The alerts of Prometheus now go through an Alertmanager to a webhook sink.
+- After the merge `main` stood on `6b46377`; the commit page shows 11/11. The local branch `feat/alertmanager` was deleted.
 
 **Benchmark | Spark History Join and Backfill at Scale (#263)**
 
@@ -58,21 +77,23 @@ Seven PRs merged, #257 to #263; the commit page shows 11/11 for each. The work o
 - The query plan of the join and the cause of the flat time.
 - The CLI path of `backfill-spec` from JSONL, and with it the real limit of the Python ingestion.
 - Repeated runs and a measure of variance.
-- The Iceberg scan, skewed keys, a cluster, a test for the script.
+- The Iceberg scan, skewed keys, a cluster, a test for the benchmark script.
 - The Dependabot branch for Grafana, and the open items of yesterday (latency variation, the failed Dependabot PRs, the setup error of the Redis fault test).
 
 **What I Understood**
 
+- Write the decision before the code: ADR-023 as its own PR (#258), the catalog as the next one (#259).
+- A count in the documentation belongs under a test, as with the 17 runbooks (#257).
 - Read the code before a benchmark. Two lines (4 shuffle partitions, a Python list of events) told me which path to measure and which one cannot be compared.
 - A benchmark must say what its time contains. The Iceberg scan and the Python ingestion are outside, the Parquet read and write are inside.
 - With a fixed number of observations, small sizes measure the fixed cost. A throughput per input row would have been wrong.
 - An estimate from a smoke test is wrong when fixed costs dominate. Measure the ladder instead of extrapolating.
-- Put the memory limit into the session, not into the hope that the machine has enough: Spark local mode starts with a small heap.
+- Put the memory limit into the session: Spark local mode starts with a small heap.
 - A squash merge changes the hash, so `git branch -d` warns even when the PR is merged.
 
 **Takeaway**
 
-The Spark history join took 11.0 s at 50 million versions and the Spark backfill 23.8 s at 50 million events, with a peak of 5.0 and 8.6 GB on a 24 GB laptop. More versions per entity (20, 200, 1000) cost 11.0, 10.2 and 14.1 s. The numbers are single runs on uniform data without the Iceberg scan, and the CLI path of `backfill-spec` is not measured. Open: that CLI path, the query plan behind the flat time, repeated runs.
+The alerts of Prometheus run through an Alertmanager to a webhook sink, the specs have a read-only catalog behind ADR-023, and the serving profile and the changelog are up to date. The Spark history join took 11.0 s at 50 million versions and the Spark backfill 23.8 s at 50 million events, with a peak of 5.0 and 8.6 GB on a 24 GB laptop. More versions per entity (20, 200, 1000) cost 11.0, 10.2 and 14.1 s. The numbers are single runs on uniform data without the Iceberg scan, and the CLI path of `backfill-spec` is not measured. Open: that CLI path, the query plan behind the flat time, repeated runs.
 
 ---
 

@@ -7,6 +7,75 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 11, 2026
+
+**FeatureForge | The Spark History Join and Backfill Measured up to 50 Million Rows**
+
+Seven PRs merged, #257 to #263; the commit page shows 11/11 for each. The work of this session is #262 (Alertmanager, merged in the morning) and #263 (a benchmark of the Spark history join and the Spark backfill). The rest of the day was the drive: three hours from Cologne to the Netherlands with two friends, so I stopped early and start again tomorrow morning at full speed. I am in Geesbrug until Sunday, December 13. The first impression is very good: a private hut in the woods with our own outdoor sauna and a whirlpool, a good place to recharge before the coming weeks.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #257 | `6dffd9d` | docs: state 17 runbooks and the third alert group, and test the runbook count |
+| #258 | `94d5ac7` | docs: propose ADR-023, a read-only catalog over the specs |
+| #259 | `59a2df6` | feat: add a read-only catalog over the feature specs and the label specs (ADR-023) |
+| #260 | `1baed1d` | bench(serving): profile the CPU of the feature service per thread and per function (ADR-016) |
+| #261 | `cb2510a` | docs: add the composite keys, the Feast baseline, the catalog and the serving profile to the changelog |
+| #262 | `6b46377` | feat: route the alerts of Prometheus through an Alertmanager to a webhook sink |
+| #263 | `056e723` | Benchmark the Spark history join and backfill up to 50 million rows |
+
+#257 to #261 are listed by title only; I did not work on them in this session. After the merge of #262 the local branch `feat/alertmanager` was deleted.
+
+**Benchmark | Spark History Join and Backfill at Scale (#263)**
+
+- STATUS said the history join was not measured at scale. The PR adds `scripts/benchmark_history_join.py` and the report `docs/benchmarks-history-join.md`, a row in the README and an update of two STATUS rows.
+- Before writing the script I read the code. Both CLI sessions (`create_local_session`, `create_history_session`) set 4 shuffle partitions and no driver memory, so Spark runs with its default heap. `events_to_frame` builds a Python list with one object per event. The CLI path of `backfill-spec` therefore cannot be expected to carry 50 million events. This is a reading of the code, not a measurement.
+- So the script measures the Spark functions directly: `published_as_of_frame` over a generated history and `backfill_spec` over a generated event frame. It creates its own session (12 GB driver memory, 200 shuffle partitions). The Iceberg scan and the Python ingestion are not part of the time.
+- One scenario runs per process. The peak memory is the resident memory of the Python process and the JVM below it, sampled twice a second with `psutil`; it includes heap left by the data generation, so it is an upper bound. `getrusage` was not used because the JVM child is not waited for.
+- Setup: MacBook, macOS 26.6.2 arm64, 14 cores, 24 GB RAM, Spark 3.5.9 `local[*]`, spec `user_skip_rate_24h`, 1,000,000 observations in every run, one run per row.
+
+| Scenario | 1M | 5M | 10M | 50M |
+|---|---:|---:|---:|---:|
+| join, seconds | 4.3 | 3.6 | 4.6 | 11.0 |
+| join, peak GB | 2.9 | 4.2 | 3.6 | 5.0 |
+| backfill, seconds | 4.4 | 6.1 | 7.0 | 23.8 |
+| backfill, peak GB | 4.1 | 5.7 | 6.9 | 8.6 |
+
+- Versions per entity of the join at 50 million versions: 20 give 11.0 s and 5.0 GB, 200 give 10.2 s and 8.7 GB, 1000 give 14.1 s and 8.3 GB. An observation meets about 10, 100 and 500 earlier versions on average.
+- Up to 10 million rows the 1,000,000 observations dominate the time. The input rows per second of the small sizes say nothing about throughput, and the report says so.
+- Why the time stays almost flat with more versions per entity is not established. The query plan was not inspected. A hypothesis, not checked: Spark 3.5 limits the ranking per group early.
+- The script checks one result row per observation, not the values. The values are covered by the tests of the oracle `published_as_of`.
+- Evidence: `ruff format --check` (387 files) and `ruff check` clean, `make test-unit` gave `1793 passed, 2 warnings in 175.80s`; the warnings are DeprecationWarnings of `starlette` and `anyio`.
+
+**Estimate | What I Got Wrong**
+
+- From the smoke test with 200,000 rows (join 1.1 s, backfill 2.0 s) I estimated 1 to 2 hours for the ladder and 20 to 40 minutes for a 50-million run. The measured 50-million runs took 11.0 s (join) and 23.8 s (backfill). The estimate was off by a large factor, because the fixed cost of the small run (Spark start, data generation) had misled the extrapolation.
+- A first version of `write_history` contained a leftover line (`BASE_PLACEHOLDER`) in a duplicated column list. `grep` found it before any run, and a Python replacement with a count check removed it.
+
+**What I Deliberately Skipped**
+
+- The query plan of the join and the cause of the flat time.
+- The CLI path of `backfill-spec` from JSONL, and with it the real limit of the Python ingestion.
+- Repeated runs and a measure of variance.
+- The Iceberg scan, skewed keys, a cluster, a test for the script.
+- The Dependabot branch for Grafana, and the open items of yesterday (latency variation, the failed Dependabot PRs, the setup error of the Redis fault test).
+
+**What I Understood**
+
+- Read the code before a benchmark. Two lines (4 shuffle partitions, a Python list of events) told me which path to measure and which one cannot be compared.
+- A benchmark must say what its time contains. The Iceberg scan and the Python ingestion are outside, the Parquet read and write are inside.
+- With a fixed number of observations, small sizes measure the fixed cost. A throughput per input row would have been wrong.
+- An estimate from a smoke test is wrong when fixed costs dominate. Measure the ladder instead of extrapolating.
+- Put the memory limit into the session, not into the hope that the machine has enough: Spark local mode starts with a small heap.
+- A squash merge changes the hash, so `git branch -d` warns even when the PR is merged.
+
+**Takeaway**
+
+The Spark history join took 11.0 s at 50 million versions and the Spark backfill 23.8 s at 50 million events, with a peak of 5.0 and 8.6 GB on a 24 GB laptop. More versions per entity (20, 200, 1000) cost 11.0, 10.2 and 14.1 s. The numbers are single runs on uniform data without the Iceberg scan, and the CLI path of `backfill-spec` is not measured. Open: that CLI path, the query plan behind the flat time, repeated runs.
+
+---
+
 ## December 10, 2026
 
 **FeatureForge | Composite Entity Keys from ADR to Proof, and a Benchmark at 40 and 50 Events per Second**

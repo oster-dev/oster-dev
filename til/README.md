@@ -7,6 +7,91 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 12, 2026
+
+**FeatureForge | Eleven Dependabot PRs Triaged, a Gap That Dependabot Leaves Open, and a Green main**
+
+Ten PRs merged today: #264 and #265 from me, and eight from Dependabot (#239, #180, #244, #243, #242, #245, #240, #178). Three more were closed without a merge (#241, #173, #179). The day had no new feature. It was the cleanup of eleven open Dependabot PRs, and it showed a gap: Dependabot updates a Compose file, but the same version stood in the CI workflow and in the docs. The day ended with every CI run on `main` green. I am in Geesbrug until Sunday, December 13.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #264 | `2827a2e` | docs: add the history join benchmark to the changelog |
+| #239 | `324da85` | build: bump mlflow/mlflow from v3.18.0 to v3.18.1 in /docker/mlflow |
+| #180 | `c226993` | ci: bump the github-actions group across 1 directory with 3 updates |
+| #244 | `40ef528` | build: update types-pyyaml requirement |
+| #243 | `a78818b` | build: update pre-commit requirement from <5.0,>=3.8 to >=4.7.0,<5.0 |
+| #242 | `d12437e` | build: update confluent-kafka requirement from <3,>=2.6 to >=2.16.2,<3 |
+| #245 | `017d067` | build: update fastapi requirement from <1.0,>=0.115 to >=0.165.2,<1.0 |
+| #240 | `04c6b46` | build: bump amazon/aws-cli from 2.33.25 to 2.43.3 |
+| #178 | `9517cd4` | build: bump apache/kafka from 3.9.1 to 3.9.2 |
+| #265 | `c764b3b` | build: bump Toxiproxy to 2.13.0 and Grafana to 13.4.0 in Compose, CI and docs |
+
+**Docs | Changelog and Cleanup (#264)**
+
+- #264 adds the entry for the Spark history join benchmark (#263) to the changelog.
+- The branch `chore/dependabot-limits` needed no PR: `git log --grep` found its content on `main` as #177, and the diff of `.github/dependabot.yml` against the branch was empty.
+
+**Dependabot | Eleven PRs, One Decision Each**
+
+- Eleven PRs were open. I sorted them by what they touch, not by age, and merged each one with Squash and merge after a green CI.
+- The pip PRs all change `pyproject.toml`, so they went one after the other: #244, #243, #242, #245. #239 (a Docker image) and #180 (workflows) touch other files and went first. #240 and #178 change the Compose file and went last.
+- #180 was safer than I thought. In a PR that bumps GitHub Actions, the CI runs with the new actions, so a green run is already the test for checkout v7, setup-python v7 and upload-artifact v7. The diff of the merge commit changed `uses:` lines and nothing else.
+- #242 only raises the lower bound of confluent-kafka (the upper bound stays at `<3`). All 11 jobs were green.
+- #241 (PySpark `>=4.3.0,<5.0`) failed with 62 tests red. The log loaded `iceberg-spark-runtime-3.5_2.12`, the Iceberg runtime of Spark 3.5, so my reading is that Spark 4 needs a different Iceberg runtime. The first error line was cut off in my paste, so this is an inference, not a verified cause. I closed the PR with `@dependabot ignore this major version`. Spark 4 is a migration after v1.0.0, and all benchmarks of the project are Spark 3.5.9.
+- #240 (aws-cli) and #245 (fastapi) were red at first. One log showed `JAVA_GATEWAY_EXITED` in many unrelated Spark tests, which points to the environment and not to the bump. Re-running the failed jobs turned them green. I did not find out why the JVM did not start.
+
+**Finding | What Dependabot Does Not Update**
+
+- Dependabot's `docker_compose` ecosystem changes only `docker-compose.yml`. A `grep` for `13.3.1|2.12.0|toxiproxy` showed more places: the Toxiproxy service container in `.github/workflows/ci.yml` (line 126), `CONTRIBUTING.md`, and Grafana 13.3.1 in `README.md`, `CONTRIBUTING.md` and `docs/observability.md`.
+- So the green CI of #173 (Toxiproxy 2.13.0) never tested the new version: the integration job runs Toxiproxy as a service container from `ci.yml`, which stayed on 2.12.0.
+- I closed #173 and #179 and made one PR (#265) that changes Compose, `ci.yml` and the three docs together. The branch name of the Dependabot PR said `grafana-13.3.2`, while the PR itself targeted 13.4.0, so Dependabot had moved its target since I last looked.
+- Checked on my machine before the PR:
+  - Toxiproxy 2.13.0: `docker compose --profile fault up -d redis toxiproxy`, then 14 integration tests passed (11 of the feature service on Redis, 3 fault tests).
+  - Grafana 13.4.0: `/api/health` reports 13.4.0, both dashboards are provisioned, and a query through the Grafana proxy to Prometheus returns `status: success`. The first `curl` printed nothing because the container was "Started" but not yet ready; a loop with a wait fixed that.
+  - `make lint` (387 files) and `make test-unit` (1793 passed).
+- Grafana logs two `level=error` lines at start for the optional provisioning directories `plugins` and `alerting`, which do not exist in this setup. The alerts run through Prometheus and Alertmanager.
+
+**CI | Runs Without Jobs, and Why**
+
+- After the seventh merge the CI list showed runs #613 to #617 with no jobs and a few seconds of duration. I first read this as a broken workflow after the actions bump.
+- The diff of the workflow showed that only `uses:` lines had changed, and GitHub Status reported no incident. The cause was the concurrency group of `ci.yml`, `ci-${{ github.workflow }}-${{ github.ref }}` with `cancel-in-progress` only for pull requests. Run #612 was still running, and the later runs waited behind it.
+- In the end all runs from #612 to #618 finished green, with 16 to 36 minutes including the wait. Run #618 is the one for the final state of `main`.
+
+**What Went Wrong**
+
+- I rated #242 and #180 as risky before the CI said otherwise. For #180 the CI is the test itself.
+- I read the runs without jobs as a startup failure and checked the workflow file first. The concurrency queue was the faster explanation, and the diff check cost only one command.
+- `@dependabot rebase` on #178 got no reaction for more than ten minutes. I squash-merged #178 with the 9 checks of its older CI instead of waiting for the 11 of the new one. The push run of `9517cd4` on `main` then showed 11/11, so it was fine, but the evidence came after the merge.
+- `git branch -d` warned again that a branch was "not yet merged to HEAD" after a squash merge. The PR was merged, so this was expected.
+
+**What I Deliberately Skipped**
+
+- The PySpark 4 migration, which needs another Iceberg runtime.
+- The cause of `JAVA_GATEWAY_EXITED` on the runner.
+- A test that compares the image versions in `docker-compose.yml` and `ci.yml`. It would prevent the drift of today.
+- The label `dependencies`: Dependabot comments on every PR that it does not exist in the repository.
+- The Starlette warning (`httpx` in the test client is deprecated, install `httpx2`) and the `anyio.abc.BlockingPortal` alias warning. Both come from libraries, and both tests pass.
+- 21 old remote branches (`bench/`, `ci/`, `docs/adr-...`) that are probably merged.
+- The preparation of v1.0.0: the README still names v0.1.0 as the last release.
+
+**What I Understood**
+
+- A green check on a Dependabot PR tests only what the PR changed. For every bumped version, `grep` the repository for the other places where it stands.
+- In a PR that bumps GitHub Actions, the CI is a real test of the new actions.
+- Runs without jobs can be runs that wait. Look at the concurrency group before the workflow file.
+- Re-run failed jobs once when the same error hits unrelated tests. If the same job fails again, read the log.
+- Use `@dependabot ignore this major version` for a major step that needs a migration, and say why in one sentence.
+- Merge in the order of the files that change, so rebases and conflicts stay small.
+- For an infrastructure image, a local check needs more than "the container starts": health, provisioned content and one query through the whole path.
+
+**Takeaway**
+
+The Dependabot list is empty: eight PRs merged, three closed with a reason, and `main` is green on every run (#612 to #618 and the run for #265). The one real finding is a gap, not a failure: Dependabot changes `docker-compose.yml` only, and the same Toxiproxy and Grafana versions also stood in `ci.yml` and in three documents. The test counts are 1793 unit tests passed, 387 files clean in Ruff, and 14 integration tests passed with Toxiproxy 2.13.0. Open: the README names v0.1.0 as the last release, 21 old remote branches, the missing `dependencies` label, and the checks of the CLI path of `backfill-spec`.
+
+---
+
 ## December 11, 2026
 
 **FeatureForge | Spec Catalog, Alertmanager and the Spark History Join Measured up to 50 Million Rows**

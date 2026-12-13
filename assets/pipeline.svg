@@ -1,11 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" aria-labelledby="t d" height="500" role="img" viewBox="0 0 1200 500" width="1200">
   <title id="t">FeatureForge data flow</title>
-  <desc id="d">A YAML spec drives one generic Flink job and a Spark backfill. Kafka events pass a validation job, the Flink job and a guarded materializer into Redis or Cassandra behind one store contract, and a feature service returns a status for every value. The materializer appends a publication history in Iceberg, an event writer stores event facts in Iceberg, and a Spark dataset builder writes training datasets in two modes. Local build on Docker Compose with synthetic data.</desc>
+  <desc id="d">A YAML spec drives one generic Flink job and a Spark backfill, and every aggregation operator of the spec language runs in both. Kafka events pass a validation job, the Flink job and a guarded materializer into Redis or Cassandra behind one store contract, and a feature service returns a status for every value. The materializer appends a publication history in Iceberg, an event writer stores event facts in Iceberg, and a Spark dataset builder writes training datasets in two modes. A Metaflow flow trains from a training dataset and registers the model in MLflow. Local build on Docker Compose with synthetic data.</desc>
   <style>
     text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
     .lbl{font-size:9.5px;font-weight:700;letter-spacing:2px}
     .ttl{font-size:15px;font-weight:700;fill:#f2f2f3}
-    .ttl.dim{fill:#a9a9b1}
     .sub{font-size:10.5px;fill:#8b8b93}
     .edge{font-size:10px;fill:#8b8b93;font-style:italic}
     .foot{font-size:10.5px;fill:#6e6e76}
@@ -25,10 +24,11 @@
   <text class="lbl" fill="#E50914" x="515" y="64">BACKFILL</text>
   <text class="ttl" x="515" y="84">Spark backfill</text>
   <text class="sub" x="515" y="101">same spec, explicit observation times</text>
-  <rect fill="none" height="68" rx="8" stroke="#3a3a42" stroke-dasharray="5 5" width="202" x="733" y="44"/>
-  <text class="lbl" fill="#8b8b93" x="749" y="64">NEXT</text>
-  <text class="ttl dim" x="749" y="84">More operators</text>
-  <text class="sub" x="749" y="101">sum, avg, min, max · composite keys</text>
+  <rect fill="#16161b" height="68" rx="8" stroke="#2a2a31" width="202" x="733" y="44"/>
+  <rect fill="#E50914" height="48" rx="1.5" width="3" x="733" y="54"/>
+  <text class="lbl" fill="#E50914" x="749" y="64">OPERATORS</text>
+  <text class="ttl" x="749" y="84">Spec operators</text>
+  <text class="sub" x="749" y="101">all 8 operators · composite keys</text>
   <rect fill="#16161b" height="68" rx="8" stroke="#2a2a31" width="202" x="967" y="44"/>
   <rect fill="#E50914" height="48" rx="1.5" width="3" x="967" y="54"/>
   <text class="lbl" fill="#E50914" x="983" y="64">MEASURED</text>
@@ -64,6 +64,11 @@
   <text class="lbl" fill="#E50914" x="515" y="292">HISTORY</text>
   <text class="ttl" x="515" y="312">Publication history</text>
   <text class="sub" x="515" y="329">Iceberg · what was served when</text>
+  <rect fill="#16161b" height="68" rx="8" stroke="#2a2a31" width="202" x="733" y="272"/>
+  <rect fill="#E50914" height="48" rx="1.5" width="3" x="733" y="282"/>
+  <text class="lbl" fill="#E50914" x="749" y="292">ML WORKFLOW</text>
+  <text class="ttl" x="749" y="312">Metaflow · MLflow</text>
+  <text class="sub" x="749" y="329">train · gate · registry</text>
   <rect fill="#16161b" height="68" rx="8" stroke="#2a2a31" width="202" x="967" y="272"/>
   <rect fill="#E50914" height="48" rx="1.5" width="3" x="967" y="282"/>
   <text class="lbl" fill="#E50914" x="983" y="292">OBSERVE</text>
@@ -124,6 +129,9 @@
   <path class="flow" d="M701,418 L733,418"/>
   <circle cx="701" cy="418" fill="#E50914" r="3"/>
   <circle cx="733" cy="418" fill="#E50914" r="3"/>
+  <path class="flow" d="M834,384 L834,340"/>
+  <circle cx="834" cy="384" fill="#E50914" r="3"/>
+  <circle cx="834" cy="340" fill="#E50914" r="3"/>
   <text class="foot" x="31" y="480">Local build · Docker Compose · synthetic data · numbers are local measurements, not production</text>
-  <text class="foot" text-anchor="end" x="1169" y="480">solid: built · dashed: next</text>
+  <text class="foot" text-anchor="end" x="1169" y="480">solid: data flow · dotted: measurement and metrics</text>
 </svg>

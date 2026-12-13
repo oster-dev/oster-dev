@@ -3,13 +3,14 @@
 </p>
 
 <p align="center">
-  <b>I write down what I learn, every day. Right now I'm building a feature platform on Flink, Kafka, Redis and Cassandra.</b><br>
+  <b>I write down what I learn, every day. I built FeatureForge, a feature platform on Flink, Kafka, Redis, Cassandra and Iceberg. v1.0.0 is released.</b><br>
   Open to work in feature infrastructure and ML platforms.
 </p>
 
 <p align="center">
   <a href="./til/README.md"><img src="https://img.shields.io/badge/📓_Today_I_Learned-Daily_log-E50914?style=for-the-badge" /></a>
   <a href="https://github.com/oster-dev/featureforge"><img src="https://img.shields.io/badge/🚀_FeatureForge-Main_project-1a1a1a?style=for-the-badge" /></a>
+  <a href="https://github.com/oster-dev/featureforge/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/📦_Release-v1.0.0-1a1a1a?style=for-the-badge" /></a>
   <a href="#the-roadmap"><img src="https://img.shields.io/badge/🗺️_Roadmap-8_months-222?style=for-the-badge" /></a>
   <a href="mailto:ostermann.dev@gmail.com"><img src="https://img.shields.io/badge/✉️_Contact-D14836?style=for-the-badge" /></a>
 </p>
@@ -42,7 +43,7 @@ Since April 13, 2026 I write a Today I Learned entry. It's my notebook: what I l
 
 ## The roadmap
 
-Eight months, April to November 2026. I planned it at the start and track it here. Every month ends with a milestone and a short review. The plan changed a little along the way, and the reviews say where.
+Eight months, April to December 13, 2026. I planned it at the start and track it here. Every month ends with a milestone and a short review. The plan changed a little along the way, and the reviews say where.
 
 | Month | Focus | Milestone | Status |
 | :-- | :-- | :-- | :-- |
@@ -53,15 +54,17 @@ Eight months, April to November 2026. I planned it at the start and track it her
 | 5 · Aug | AWS SAA-C03, FeatureForge launch | FeatureForge v0.1.0 | ✅ [Review](./monthly-updates/month-05.md) |
 | 6 · Sep | MLflow, Metaflow, open source | Lifecycle lab, merged MLflow PR | ✅ [Review](./monthly-updates/month-06.md) |
 | 7 · Oct | FeatureForge streaming | Generic spec-driven Flink job, recovery tests | ✅ [Review](./monthly-updates/month-07.md) |
-| 8 · Nov | FeatureForge spec platform, applications | Iceberg datasets, Cassandra, a serving service with measured latency | 🔄 In progress |
+| 8 · Nov/Dec | FeatureForge spec platform, ML workflow, release | FeatureForge v1.0.0 released on December 13 | ✅ [Review](./monthly-updates/month-08.md) |
 
-**Next:** more spec operators and composite keys, operations (alerts, recovery drills, a soak run), practitioner tooling and a v1.0 release. The order and the proof for each step are in [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md).
+**Next:** fine work on FeatureForge and the applications. The release notes and [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md) list what 1.0.0 proves and what it does not.
 
 ---
 
 ## FeatureForge
 
 **[FeatureForge](https://github.com/oster-dev/featureforge)** is my main project. You describe a feature in a YAML file. The platform computes it from a Kafka stream with Flink, writes it to Redis or Cassandra, serves it through a service that returns a status for every value, and builds point-in-time training data from an Iceberg history. It runs on my laptop with Docker Compose and synthetic data, so it's a local build and not a production system.
+
+Version 1.0.0 was released on December 13, 2026 ([release notes](https://github.com/oster-dev/featureforge/releases/tag/v1.0.0)).
 
 <p align="center">
   <img src="./assets/pipeline.svg" alt="FeatureForge data flow: a YAML spec drives a generic Flink job. Kafka events pass a validation job, the Flink job and a materializer into Redis or Cassandra, and a feature service reads them. Iceberg tables hold the event facts and the publication history, and a Spark dataset builder writes training datasets." width="100%" />
@@ -90,8 +93,12 @@ Here is what works today, and which test or document proves it:
 | Training datasets in two explicit modes (event time and published as of) from an Iceberg history, with a pinned snapshot | `test_training_dataset_published.py`, `test_event_writer_kafka.py` |
 | Measured latency and the saturation point on one laptop | [`docs/benchmarks.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks.md) |
 | `validate-spec` and `test-spec` with clear exit codes, no Docker needed | `test_cli_validate_spec.py`, `test_cli_test_spec.py` |
+| Every aggregation of the spec language (count, sum, avg, min, max, ratio, `last_k`, `approx_distinct`) in Flink and Spark, and composite entity keys on the streaming path | [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md), ADR-017, ADR-022 |
+| Alert rules with runbooks and recovery drills with a report each (JobManager loss, TaskManager loss, Kafka outage, Redis and Cassandra stopped) | [`docs/drills/`](https://github.com/oster-dev/featureforge/tree/main/docs/drills) |
+| An ML workflow from a training dataset to a registered model, with MLflow tracking and the lineage of the dataset | ADR-018, `tests/integration/test_ml_staging.py` |
+| The Spark history join and backfill measured up to 50 million rows | [`docs/benchmarks-history-join.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks-history-join.md) |
 
-**What it can't do yet:** it runs locally on synthetic data, so I have no production numbers. Flink and Spark support count and ratio features only, JobManager failure is not proven, there are no alert rules or soak run yet, and the Kafka sinks are at-least-once, so I don't claim exactly-once.
+**What it does not claim:** it runs locally on synthetic data, so I have no production numbers. The CLI path of `backfill-spec` is not measured at scale, Cassandra and `published_as_of` support one entity key, the query plan of the history join was not examined, and the Kafka sinks are at-least-once, so I don't claim exactly-once.
 
 <details>
 <summary><b>Full architecture diagram</b></summary>
@@ -116,24 +123,24 @@ flowchart LR
   H --> D[Spark dataset builder]
   EF --> D
   D --> T[Training dataset · Parquet + manifest]
+  T --> ML[Metaflow flow · train · gate]
+  ML --> RG[(MLflow registry)]
 ```
 
 </details>
 
-### Where it stands
+### What 1.0.0 covers
 
-The percentages are my own estimate.
-
-| What | Progress | Note |
+| What | State | Note |
 | :-- | :-- | :-- |
-| Streaming core (Kafka, Flink, Redis) | ![](https://geps.dev/progress/95?dangerouscolor=E50914&color=E50914) | Done |
-| Declarative specs and generic job | ![](https://geps.dev/progress/65?dangerouscolor=E50914&color=E50914) | Count and ratio only, more operators next |
-| Recovery | ![](https://geps.dev/progress/60?dangerouscolor=E50914&color=E50914) | TaskManager and savepoint done, JobManager open |
-| Iceberg history and training datasets | ![](https://geps.dev/progress/85?dangerouscolor=E50914&color=E50914) | Both modes done, operators beyond count open |
-| Cassandra as a second online store | ![](https://geps.dev/progress/90?dangerouscolor=E50914&color=E50914) | Behind one contract, a Compose service is open |
-| Serving service with p99 latency | ![](https://geps.dev/progress/85?dangerouscolor=E50914&color=E50914) | Measured on one laptop, one process |
-| Operations | ![](https://geps.dev/progress/30?dangerouscolor=E50914&color=E50914) | Metrics and a dashboard, no alerts or soak run |
-| Catalog, embeddings, ML workflow | ![](https://geps.dev/progress/0?dangerouscolor=E50914&color=E50914) | Planned |
+| Streaming core (Kafka, Flink, Redis) | ✅ Done | One generic job, event time, replay, recovery |
+| Declarative specs and generic job | ✅ Done | Every aggregation of the spec language, composite keys on the streaming path |
+| Recovery | ✅ Done | Drills with a report each, including the loss of the JobManager |
+| Iceberg history and training datasets | ✅ Done | Both modes, pinned snapshots, table maintenance |
+| Cassandra as a second online store | ✅ Done, with limits | One local node, one entity key |
+| Serving service with p99 latency | ✅ Done | Measured on one laptop, one process |
+| Operations | ✅ Done | Alert rules with runbooks, Alertmanager, drills |
+| Catalog and ML workflow | ✅ Done | Read-only spec catalog (ADR-023), Metaflow and MLflow on a local staging stack |
 
 ---
 

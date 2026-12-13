@@ -48,16 +48,18 @@
 <text x="443" y="256" text-anchor="middle" class="pill">Cassandra</text>
 <rect x="502" y="236" width="82" height="30" rx="15" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.16"/>
 <text x="543" y="256" text-anchor="middle" class="pill">Iceberg</text>
-<rect x="730" y="46" width="410" height="208" rx="14" fill="#0d0d13" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.12"/>
-<circle cx="754" cy="68" r="5" fill="#ff5f56"/><circle cx="772" cy="68" r="5" fill="#ffbd2e"/><circle cx="790" cy="68" r="5" fill="#27c93f"/>
-<text x="935" y="72" text-anchor="middle" class="file">feature.yaml</text>
-<line x1="730" y1="86" x2="1140" y2="86" stroke="#ffffff" stroke-opacity="0.08"/>
-<text x="758" y="112" class="code ln0"><tspan fill="#ff7b86">name:</tspan><tspan fill="#e8e8ee"> user_play_count_1h</tspan></text>
-<text x="758" y="136" class="code ln1"><tspan fill="#ff7b86">entity:</tspan><tspan fill="#e8e8ee"> user_id</tspan></text>
-<text x="758" y="160" class="code ln2"><tspan fill="#ff7b86">window:</tspan><tspan fill="#e8e8ee"> {size: 1h, slide: 1m}</tspan></text>
-<text x="758" y="184" class="code ln3"><tspan fill="#ff7b86">dedupe:</tspan><tspan fill="#e8e8ee"> {key: event_id, ttl: 24h}</tspan></text>
-<text x="758" y="218" class="code ln4" style="font-size:13px"><tspan fill="#8b8b99">$ python -m featureforge.cli validate-spec</tspan></text>
-<text x="758" y="242" class="code ln5"><tspan fill="#27c93f">✓ user_play_count_1h v1</tspan></text>
+<rect x="730" y="36" width="410" height="228" rx="14" fill="#0d0d13" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.12"/>
+<circle cx="754" cy="58" r="5" fill="#ff5f56"/><circle cx="772" cy="58" r="5" fill="#ffbd2e"/><circle cx="790" cy="58" r="5" fill="#27c93f"/>
+<text x="935" y="62" text-anchor="middle" class="file">user_play_count_1h.yaml</text>
+<line x1="730" y1="76" x2="1140" y2="76" stroke="#ffffff" stroke-opacity="0.08"/>
+<text x="758" y="102" class="code ln0"><tspan fill="#ff7b86">name:</tspan><tspan fill="#e8e8ee"> user_play_count_1h</tspan></text>
+<text x="758" y="124" class="code ln1"><tspan fill="#ff7b86">entity:</tspan><tspan fill="#e8e8ee"> user_id</tspan></text>
+<text x="758" y="146" class="code ln2"><tspan fill="#ff7b86">window:</tspan><tspan fill="#e8e8ee"> {size: 1h, slide: 1m}</tspan></text>
+<text x="758" y="168" class="code ln3"><tspan fill="#ff7b86">dedupe:</tspan><tspan fill="#e8e8ee"> {key: event_id, ttl: 24h}</tspan></text>
+<text x="758" y="196" class="code ln4" style="font-size:13px"><tspan fill="#8b8b99">$ python -m featureforge.cli validate-spec \</tspan></text>
+<text x="780" y="214" class="code ln4" style="font-size:13px"><tspan fill="#8b8b99">feature_repo/specs/user_play_count_1h.yaml</tspan></text>
+<text x="758" y="236" class="code ln5" style="font-size:13px"><tspan fill="#27c93f">✓ feature_repo/specs/user_play_count_1h.yaml:</tspan></text>
+<text x="780" y="254" class="code ln5" style="font-size:13px"><tspan fill="#27c93f">user_play_count_1h v1</tspan></text>
 <rect x="0" y="296" width="1200" height="4" fill="#ffffff" fill-opacity="0.06"/>
 <rect x="0" y="296" width="1200" height="4" fill="url(#sweep)"/>
 </g>

@@ -7,6 +7,87 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 13, 2026
+
+**FeatureForge | v1.0.0 Released, and the 8-Month Roadmap Ends**
+
+One PR merged today, #266, and it is the release: `76b27cf`, 11/11 on the commit page. FeatureForge 1.0.0 is tagged and published as the latest release on GitHub. With it the 8-month L5 roadmap ends. The goal behind the roadmap is not reached yet: a job as a Data and Feature Infrastructure / ML Platform Engineer. I am close, and I will get there. In the coming days only fine work is left on the project. I drove back from Geesbrug to Cologne today and use the evening to think about the days ahead.
+
+**Commit Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #266 | `76b27cf` | release: v1.0.0 |
+
+**Release | What Changed for 1.0.0 (#266)**
+
+- The version went from `0.1.0` to `1.0.0` in four places that must agree: `pyproject.toml`, `src/featureforge/__init__.py`, the version test `tests/unit/test_package.py` and the service image tag in `docker-compose.yml` (`featureforge-service:1.0.0`).
+- A `grep` for `0.1.0` found 12 files. Each hit got one decision: change it, keep it as history, or rewrite the text. `ARCHITECTURE.md`, ADR-007, `docs/streaming-migration.md` and two lines of the platform blueprint name v0.1.0 as the origin and stay.
+- `CHANGELOG.md`: the `Unreleased` section became `1.0.0`. `README.md`: the Status section now describes 1.0.0 and names the known limits. `docs/PLATFORM_BLUEPRINT.md`: the baseline names v1.0.0.
+- `STATUS.md`: date and version, two rows corrected, two rows added under Known gaps (below).
+- `docs/releases/v1.0.0.md` holds the release notes. The same text is on the GitHub release page.
+
+**Docs | STATUS Contradicted Itself**
+
+- The generic Flink job row and the spec-driven online path row still said "one entity key". The same file said, in its overview row and in the YAML-only row, that composite keys run on the generic job and on Redis (ADR-022). The two rows were older than the feature.
+- I corrected both rows. The online path row now says that a play-count spec with two entity keys reaches Redis, because that is what is proven. It does not claim composite keys for every operator.
+- Two rows were missing under Known gaps: Cassandra supports one entity key, and the query plan of the history join was not examined.
+
+**What the 1.0.0 Notes Say**
+
+- A feature platform for offline training data and online serving: spec-driven streaming with one generic Flink job, training datasets in two time modes (`event_time` and `published_as_of`), an Iceberg event fact store, Redis and Cassandra behind one store contract, a feature service that answers `ok`, `missing`, `stale` or `backend_error`, alert rules with runbooks and recovery drills, and an ML workflow from a dataset to a registered model.
+- Measured on one laptop (Apple M4 Pro, 14 CPUs, 24 GiB): Redis 4,000 requests per second with p99 of 5.1 to 7.3 ms, Cassandra 1,500 requests per second with p99 of 14.2 to 14.8 ms, Flink parallelism 1.60 times at 2 and 2.56 times at 4, Spark history join 11.0 s and backfill 23.8 s at 50 million rows (single runs).
+- Known limits: the CLI path of `backfill-spec` is not measured at scale, Cassandra and `published_as_of` support one entity key, and the query plan of the history join was not examined.
+- 1.0.0 claims a complete local reference implementation. It does not claim production scale.
+
+**Evidence**
+
+- `ruff format --check` (388 files) and `ruff check` clean, `make test-unit` gave `1793 passed, 2 warnings in 89.85s`. The warnings are the `starlette` and `anyio` deprecations again.
+- `docker compose config -q` and `make quickstart` on the branch: the image `featureforge-service:1.0.0` builds and the quickstart prints `ok`, `stale` and `missing`.
+- The commit page shows 11/11 for `76b27cf`. `c764b3b` (#265) and the Dependabot commits of yesterday show 11/11 too.
+- A fresh clone of the tag in `/tmp` with a new virtual environment: `git clone --branch v1.0.0`, `pip install -e ".[serve]"` installed `featureforge-1.0.0` with fastapi 0.168.0 and starlette 1.10.0, and `make quickstart` built the image and printed the same table.
+  
+**Git | What Went Wrong on the Way**
+
+- I deleted the tag `v1.0.0` with the rollback command before the CI result of `76b27cf` was confirmed. The commit page shows 11/11, so the rollback was not needed. The release page created the tag again on `76b27cf`. Checked: `git cat-file -t v1.0.0` gives `tag`, `v1.0.0^{commit}` is `76b27cf`, and `git ls-remote` shows `v1.0.0^{}` on the same commit.
+- `git clone --branch v1.0.0` printed `refs/tags/v1.0.0 … is not a commit!` for the tag object `1823114`. The clone checked out `76b27cf` and everything ran. I did not find the cause.
+- `docker compose down` in the test clone removed its two containers but reported "Network featureforge-stream_default: Resource is still in use". The clone and my working copy share the Compose project name `featureforge-stream`, and `iceberg-catalog` and `cassandra` of the working copy were still running. This is harmless here.
+
+**Estimate | What I Got Wrong**
+
+- The first draft of the release notes came from memory: hardware, serving numbers, `promtool`, `backend_error`. I compared them with the README and the CI file before the push, and all of them held (README lines 65, 80 and 185 to 197, `ci.yml` line 595). The order was wrong: the source first, then the sentence.
+- STATUS had not been read again after ADR-022. The contradiction in two rows only came up in the last read before the release.
+
+**What I Deliberately Skipped**
+
+- The 21 old remote branches (`bench/`, `ci/`, `docs/adr-…`). They are probably merged, and the cleanup takes ten minutes in the browser.
+- The CLI path of `backfill-spec`, the query plan of the history join, repeated runs, the Iceberg scan.
+- PySpark 4, which needs another Iceberg runtime, and the label `dependencies` for Dependabot.
+- A test that compares the image versions in `docker-compose.yml` and `ci.yml`.
+- The Starlette and anyio warnings.
+
+**What I Understood**
+
+- A release is a list of places. `grep` for the old version, then decide per hit: change it, keep it as history, or rewrite the text.
+- A status file ages by itself. After a feature that changes a limit, read the rows that mention the limit, not only the new row.
+- Check every claim of the release notes against its source before the release.
+- A tag is public once pushed. Check the CI of the merge commit first, then tag.
+- The fresh clone from the tag is the test that a visitor runs. It found nothing here, and that is the result I wanted.
+- A test clone shares the Compose project name with the working copy. Next time I will set `-p` for the clone.
+- A version 1.0.0 with the limits written down says what is not claimed, and that is worth more than a version without them.
+
+**Roadmap | Closed**
+
+- The 8 months of the roadmap end with a released, measured, documented system that anyone can start with `make quickstart`.
+- The goal behind the roadmap is a job as a Data and Feature Infrastructure / ML Platform Engineer. That is still open. The work of the last weeks is now official and public, and I am close.
+- The next days: fine work on FeatureForge (branches, open items), and thinking through what comes after the roadmap.
+
+**Takeaway**
+
+FeatureForge 1.0.0 is released: tag `v1.0.0` on `76b27cf`, 11/11 on the commit page, release published as latest, and a fresh clone from the tag runs the quickstart. The release is a complete local reference implementation with its limits named, and a roadmap of 8 months ends with it. Open: the 21 old branches, the CLI path of `backfill-spec`, the query plan of the history join, and the plan for the days after the roadmap.
+
+---
+
 ## December 12, 2026
 
 **FeatureForge | Eleven Dependabot PRs Triaged, a Gap That Dependabot Leaves Open, and a Green main**

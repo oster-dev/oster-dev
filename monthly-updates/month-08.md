@@ -125,8 +125,7 @@ A green check tests only what changed. A Dependabot PR for the Compose file neve
 
 **AWS MLA-C02: Still Open**
 
-The Month 7 review ended with the exam lost and the retake planned for the official MLA-C02 release. That has not changed in this review: there is no MLA certificate. [CONFIRM: any update since November 25]
-
+The Month 7 review ended with the exam lost and the retake planned for the official MLA-C02 release. That has not changed in this review: there is no MLA certificate.
 I keep the three certificates I have: CLF-C02, DEA-C01 and SAA-C03. The ML platform proof does not sit in a certificate. It sits in FeatureForge and in the release notes with their numbers.
 
 ---

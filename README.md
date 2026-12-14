@@ -199,7 +199,7 @@ I'm Nico, 24, from Cologne. I started programming in March 2026 with a Python bo
 
 I like systems where the hard part is getting things right, like late events, duplicates and what happens after a crash. I like proving that with a test. I'm looking for a role where I can do this for real.
 
-📍 Cologne, Germany · 🌍 Open to remote work worldwide
+📍 Cologne, Germany · 🌍 Open to remote work
 📬 [ostermann.dev@gmail.com](mailto:ostermann.dev@gmail.com) · 💼 [LinkedIn](https://www.linkedin.com/in/nico-ostermann-606a6b402)
 
 <p align="center">

@@ -7,6 +7,37 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 14, 2026
+
+**Milestone · FeatureForge v1.0.0 and GitHub profile: DONE ✓**
+
+FeatureForge v1.0.0 was released on December 13. All CI runs are green. Today I finished the public surface around it: profile README, pins, header and bio.
+
+**GitHub | Profile as a Proof Surface**
+
+- Replaced the pipeline SVG in the profile with the updated version: spec operators (all 8 operators · composite keys), the ML workflow (Metaflow · MLflow; train · gate · registry), and a legend that separates data flow (solid) from measurement and metrics (dotted).
+- Reviewed the pinned repos: `featureforge`, `mlflow-model-lifecycle-lab`, `projects`.
+- Removed the pin of the profile repo `oster-dev`: the card had no description and added nothing the README does not already show.
+- Checked that no forks are pinned and that `featureforge` is the first card.
+- Contribution graph: 980 contributions in the last year, 108 commits in December (84 in `featureforge`, 24 in `oster-dev`), continuous since April 2026.
+
+**Profile Text | Say Only What I Can Back Up**
+
+- Changed "Open to remote work worldwide" to "Open to remote work". "Worldwide" promised more than I can confirm.
+- Removed my age from the About section. It tells a recruiter nothing about my skills and invites assumptions.
+- Checked the certification table: CLF-C02, DEA-C01 and SAA-C03 passed, the ML Engineer Associate beta not passed, retake planned once the official exam is out.
+- Checked the MLflow documentation fix (#26287, merged) as proof of working in someone else's project.
+
+**What I Understood**
+
+- A profile is read in about 30 seconds, so every line has to be either a proof or a clear limit. Empty cards and vague claims cost more than they give.
+
+**Takeaway**
+
+The release and its public surface now say the same thing: FeatureForge v1.0.0 is out, the profile shows the current pipeline, the pins point at proof, and the text claims only what I can back up. Open: the plan for the days after the roadmap and the fine work on FeatureForge named on December 13.
+
+---
+
 ## December 13, 2026
 
 **FeatureForge | v1.0.0 Released, and the 8-Month Roadmap Ends**

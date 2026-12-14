@@ -131,17 +131,19 @@ flowchart LR
 
 ### What 1.0.0 covers
 
+The state of each area follows [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md).
+
 | What | State | Note |
 | :-- | :-- | :-- |
-| Streaming core (Kafka, Flink, Redis) | ✅ Done | One generic job, event time, replay, recovery |
-| Declarative specs and generic job | ✅ Done | Every aggregation of the spec language, composite keys on the streaming path |
-| Recovery | ✅ Done | Drills with a report each, including the loss of the JobManager |
-| Iceberg history and training datasets | ✅ Done | Both modes, pinned snapshots, table maintenance |
-| Cassandra as a second online store | ✅ Done, with limits | One local node, one entity key |
-| Serving service with p99 latency | ✅ Done | Measured on one laptop, one process |
-| Operations | ✅ Done | Alert rules with runbooks, Alertmanager, drills |
-| Catalog and ML workflow | ✅ Done | Read-only spec catalog (ADR-023), Metaflow and MLflow on a local staging stack |
-
+| Streaming core (Kafka, Flink, Redis) | ✅ Delivered | One generic job, event time, late corrections, replay, dedupe |
+| Recovery | ✅ Delivered | Seven drills with a report each, including the loss of the JobManager |
+| Online stores and feature serving | ✅ Delivered | Redis and Cassandra behind one contract, measured on one laptop, one process |
+| Spec catalog | ✅ Delivered | Read-only catalog over feature and label specs (ADR-023) |
+| Declarative specs and generic job | 🔶 Delivered, open items | Every aggregation of the spec language; composite keys on Flink and Redis, not on Cassandra |
+| History, labels and training datasets | 🔶 Delivered, open items | Two modes, pinned snapshots, table maintenance; composite keys in `published_as_of` are open |
+| Operations | 🔶 Delivered, open items | 14 alert rules with runbooks, Alertmanager to a webhook sink, a 30 h soak of the Flink job; no soak of the whole stack |
+| ML workflow | 🔶 Delivered, open items | Metaflow and MLflow on a local staging stack, simulated events; promotion, rollback and AWS are open |
+| Embeddings | ⏳ Planned | Not started |
 ---
 
 ## Tools I use

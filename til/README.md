@@ -7,6 +7,90 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 15, 2026
+
+**FeatureForge | A Freshness SLO the Pipeline Could Not Meet, a Slack Alert Channel, and a 48-Hour Soak That Only Proves Something After 24 Hours**
+
+Two PRs merged today: #268 (optional Slack channel for alerts) and #269 (reject a freshness SLO that the pipeline cannot meet and raise it to 15 minutes). Both ran 11/11 green on `main`. In the afternoon I pushed `feat/full-stack-soak` and started a 48-hour whole-stack soak at 12:54. The most important probe of that run is not today. It is the one 24 hours after the start, because the dedupe TTL in the spec is 24 hours.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #268 | `1b5978d` | ops: optional Slack channel for alerts, with a delivery check |
+| #269 | `e0bfd20` | fix: reject a freshness SLO that the pipeline cannot meet and raise it to 15 minutes |
+
+The soak branch `feat/full-stack-soak` (`171369c`, "ops: soak of the whole stack with materializer, service load and checkpoint phases") is pushed and rebased on the new `main`. It is not merged. The run is the evidence for its PR.
+
+**Fix | A Freshness SLO That Could Never Hold (#269)**
+
+- A feature's age at lookup cannot be smaller than the watermark delay plus the window slide. A freshness SLO below that sum is a promise the pipeline breaks by design.
+- The spec validation now rejects a `freshness_slo` that is not greater than `lateness.watermark_delay + window.slide`.
+- The three shipped specs now say 15 minutes. Six fixtures moved to 15 minutes, and `user_play_count_1h_slide10m.yaml` to 30 minutes because of its longer slide. The fixture with a 10-second watermark stayed unchanged, since it already satisfied the rule.
+- Verified: 1799 unit tests, 7 failure simulations, Ruff and the quickstart. The quickstart shows the three states: `ok` at 60 s, `stale` at 1200 s and `missing`.
+- The soak is the test that the fix works over time. Before it, the lookup would have said `stale` for a healthy pipeline.
+
+**Soak | Whole Stack, Default Configuration**
+
+- The run uses the default configuration without `compose.scale.yml`, the 24-hour dedupe TTL from the spec, the materializer, query load on the service and Flink checkpoint phases. Start: Tuesday at 12:54, planned end: Thursday around 12:54, plus up to one hour of waiting for the last window.
+- Before the start I rebuilt `feature-service` with `--force-recreate` so it runs the new spec, replaced the TaskManager with a fresh one, and checked readiness (`readyz 200`), free disk (235 GiB) and power. The laptop was on battery at 61 % until I plugged it in. `caffeinate` keeps it awake.
+- The two earlier starts of today (files `102654Z` and `103932Z`) did not run on. The log of the first one ends with a `RuntimeError`: no readable records in the topic, so the materializer refused to start. This run is the third.
+
+State after 4.3 hours (15,610 s):
+
+| Hour | Checkpoint ms | State | Freshness | Lag |
+|---:|---:|---:|---:|---:|
+| 1 | 2231 | 24 MB | 659 s | 116 |
+| 2 | 2182 | 36 MB | 655 s | 72 |
+| 3 | 2249 | 49 MB | 659 s | 120 |
+| 4 | 2252 | 61 MB | 655 s | 80 |
+
+- `restarts` and `sample_errors` stay at 0 and the job state is `RUNNING`. Checkpoint 1561 at 15,610 s means one checkpoint every 10 seconds without a gap.
+- The lookup for `soak_user_0` and `soak_user_1` returns `status: ok`, `freshness: fresh` and `play_count: 36` at an age of 613 to 656 s, under the SLO of 900 s. The freshness value moves in a sawtooth between about 600 and 660 s.
+- The TaskManager container uses 1.83 GiB at 15:01 and 1.86 GiB at 17:15 (limit 7.75 GiB). The feature service sits at 43 MiB and Redis at 11 MiB.
+- The materializer lag stays at 736. The log has only the start line (`start_offset=0`, `bounded=False`), so the flat lag and the fresh lookups are my evidence that it works.
+
+**Finding | The Probe That Counts Is 24 Hours After the Start**
+
+- The dedupe state has a TTL of 24 hours. For the first 24 hours nothing expires, so the state can only grow: about 12 to 13 MB per hour, a straight line.
+- So a flat curve in the first hours proves little. Every healthy and every leaking pipeline looks the same until the TTL starts to expire keys. Checking at hour 4 only rules out an early crash.
+- The real test is the mark at about 24 hours (Wednesday, around 12:54):
+  - The state must flatten. My extrapolation is roughly 300 MB at that point, and it must then stop growing.
+  - The checkpoint duration (about 2.2 s now) must stay flat when the first keys expire.
+  - The TaskManager must not rise further. A value above 4 GiB after 20 hours would be a warning.
+  - `restarts` stays 0 and `freshness_s` stays below 900 s.
+- The 48 hours exist for the second day: after the TTL, a healthy state is a plateau, not a slope. Only the second 24 hours can show it.
+
+**What Went Wrong**
+
+- I looked at the soak as a pass or fail result in the first minutes. The first useful question was what the curve must look like after 24 hours, not whether it works at minute 25.
+- I misread the checkpoint duration at first. It was 12 to 15 ms in the short early runs and 2.2 s now. The jump comes with the larger state, and the later hours show it is flat, not growing.
+- `container_mb` stayed empty in most rows of the CSV. The memory of the container is sampled rarely, so I read it with `docker stats` at fixed times instead.
+- The `#` comments of my check script produced `zsh: command not found` errors. The commands still ran, but `setopt interactive_comments` avoids the noise.
+- The hostname of the laptop alternates between `MBP-von-Nico` and `MacBook-Pro-von-Nico`. I took it for two machines for a moment. It is one.
+
+**What I Deliberately Skipped**
+
+- A conclusion about stability before the 24-hour mark.
+- A comparison with the `compose.scale.yml` configuration. This run uses the default.
+- The cause of the first aborted run (empty topic) beyond reading the log line.
+- A PR for the soak branch until the run has a result.
+- The preparation of v1.0.0: the README still names v0.1.0 as the last release.
+
+**What I Understood**
+
+- A freshness SLO needs a lower bound that comes from the pipeline: watermark delay plus slide. Validate it in the spec, do not hope for it.
+- A soak with a TTL is a test with a built-in clock. Plan the probes around the TTL, not around the checks that are convenient.
+- A growing state in the first TTL period is normal. What counts is the bend after it.
+- Take a container memory baseline early (1.83 GiB), so the later number has something to compare to.
+- For a long run, write down the probe times before the start, and keep the check as one block that always uses the same commands.
+
+**Takeaway**
+
+The freshness SLO now matches what the pipeline can do (15 minutes against a measured 600 to 660 s), and both PRs are merged with green CI. The soak has run for more than four hours without a restart, an error or a rise in checkpoint time. That is only a good start: the evidence comes at the 24-hour mark, when the dedupe TTL expires, and at the end of the second day. Open: the result of the soak, the PR for `feat/full-stack-soak`, the README (v0.1.0), the preparation of v1.0.0.
+
+---
+
 ## December 14, 2026
 
 **Milestone · FeatureForge v1.0.0 and GitHub profile: DONE ✓**

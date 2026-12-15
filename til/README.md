@@ -75,7 +75,6 @@ State after 4.3 hours (15,610 s):
 - A comparison with the `compose.scale.yml` configuration. This run uses the default.
 - The cause of the first aborted run (empty topic) beyond reading the log line.
 - A PR for the soak branch until the run has a result.
-- The preparation of v1.0.0: the README still names v0.1.0 as the last release.
 
 **What I Understood**
 
@@ -87,7 +86,7 @@ State after 4.3 hours (15,610 s):
 
 **Takeaway**
 
-The freshness SLO now matches what the pipeline can do (15 minutes against a measured 600 to 660 s), and both PRs are merged with green CI. The soak has run for more than four hours without a restart, an error or a rise in checkpoint time. That is only a good start: the evidence comes at the 24-hour mark, when the dedupe TTL expires, and at the end of the second day. Open: the result of the soak, the PR for `feat/full-stack-soak`, the README (v0.1.0), the preparation of v1.0.0.
+The freshness SLO now matches what the pipeline can do (15 minutes against a measured 600 to 660 s), and both PRs are merged with green CI. The soak has run for more than four hours without a restart, an error or a rise in checkpoint time. That is only a good start: the evidence comes at the 24-hour mark, when the dedupe TTL expires, and at the end of the second day. Open: the result of the soak, the PR for `feat/full-stack-soak`
 
 ---
 

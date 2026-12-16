@@ -7,6 +7,61 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 16, 2026
+
+**FeatureForge | The 24-Hour Probe Is Passed: The Dedupe State Grows in a Straight Line and Then Stops at 312 MB**
+
+No code merged today. The day belongs to the whole-stack soak that I started yesterday at 12:54, and it had one question for today: does the state flatten when the 24-hour dedupe TTL starts to expire? It does. The state grew by 12 to 13 MB per hour for exactly 24 hours and has stood at 312 MB since. At 31.4 hours the job still runs without a restart, an error or a rise in checkpoint time.
+
+**Soak | The Curve That Matters**
+
+State, hourly samples, hours 20 to 31:
+
+| Hour | State | Checkpoint ms | Freshness | Lag |
+|---:|---:|---:|---:|---:|
+| 20 | 262 MB | 2263 | 663 s | 53 |
+| 21 | 274 MB | 2226 | 658 s | 107 |
+| 22 | 287 MB | 2259 | 663 s | 52 |
+| 23 | 299 MB | 1781 | 659 s | 120 |
+| 24 | 312 MB | 2438 | 654 s | 65 |
+| 25 | 312 MB | 1632 | 661 s | 31 |
+| 28 | 312 MB | 2284 | 657 s | 96 |
+| 31 | 312 MB | 2209 | 663 s | 51 |
+
+- The slope is +12 to +13 MB per hour from hour 1 to hour 24 and 0 MB per hour from hour 25 on. The last line of the CSV (31.4 h) shows 311.82 MB, a few KB below the 311.84 MB of hour 29. The state does not grow anymore.
+- My extrapolation from yesterday was about 310 MB at the 24-hour mark. The measured value was 312 MB.
+- The checkpoint duration did not change at the knee: 1.6 to 2.6 s before and after. Checkpoint 11,292 at 112,921 s means a checkpoint every 10 seconds without a gap.
+- `restarts` is 0 and `sample_errors` is 0 over the whole run. `open_windows` has stood at 121,000 since hour 4.
+- Freshness stays in a sawtooth between 653 and 663 s, the lookup says 657 s at 19:16 UTC, and the SLO is 900 s. Both users return `status: ok`, `freshness: fresh` and `play_count: 36`. The materializer lag is 736 on every line.
+- Containers at 20:17 : TaskManager 1.81 GiB (start of the run: 1.83 GiB), feature service 28 MiB, Redis 9 MiB. All services are `healthy`; the TaskManager has run for 31 hours without a restart.
+
+**Finding | Why the Probe at Hour 24, and Not Earlier**
+
+- For the first 24 hours the TTL has not expired a single key. A healthy pipeline and a pipeline that never expires anything show the same straight line. A check at hour 4 or hour 19 only proves that the job did not crash.
+- The test therefore has a built-in clock: the knee must come at the TTL, and it must be flat afterwards. It came at hour 24, which also confirms that the TTL of the spec is the one that runs in the job.
+- Plateau and checkpoint together carry the result. A flat state with a growing checkpoint duration would hide a different problem. Both stayed flat.
+
+**What Went Wrong**
+
+- The morning check at 8:33 (19.6 hours) showed the same healthy numbers as every earlier check and told me nothing new. I knew that before, but I still read it as progress. Only the probe after the TTL has a result.
+- The heap column is a spot sample, not a value after garbage collection. The samples at hours 19 to 31 sit between 757 and 936 MB, while hours 1 to 18 sat between 377 and 863 MB. This looks higher, and a single sampled value cannot separate a leak from a larger working set. I take the flat state and the TaskManager container at 1.81 GiB as the stronger evidence, but this is an inference, not proof.
+- `container_mb` in the CSV stayed empty in most rows. The memory of the TaskManager is only known from my `docker stats` readings at fixed times.
+- The `#` comments of my check block produced `zsh: command not found` errors again. The commands ran anyway. `setopt interactive_comments` avoids the noise.
+
+**What I Understood**
+
+- Plan the probes of a soak around the TTL. Before the TTL, a growing state is expected, and after it, a plateau is the proof.
+- A plateau needs two flat curves: the state and the checkpoint duration. One alone can hide a problem.
+- Write a prediction before the probe (about 310 MB at 24 hours) and compare it afterwards. It turns "looks fine" into a result.
+- A sampled heap value is not a leak test. For a leak, read the container memory over time or the heap after garbage collection.
+- Keep the check as one block with the same commands every time, so the differences between two runs are the data.
+
+**Takeaway**
+
+The 24-hour dedupe TTL of the spec works in the running pipeline: the state grows to 312 MB in 24 hours and stays there, with a flat checkpoint duration of about 2.2 s, freshness of 653 to 663 s against an SLO of 900 s, zero restarts and zero errors over 31 hours.
+
+---
+
 ## December 15, 2026
 
 **FeatureForge | A Freshness SLO the Pipeline Could Not Meet, a Slack Alert Channel, and a 48-Hour Soak That Only Proves Something After 24 Hours**

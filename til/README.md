@@ -11,7 +11,16 @@ TIL Started: April 13, 2026
 
 **FeatureForge | The 48-Hour Soak Passed, README and STATUS Stopped Contradicting It, and the Stack Is Torn Down**
 
-One PR merged today: #279, a docs-only follow-up to the soak PR #278. The 48-hour whole-stack soak that I started on Tuesday at 12:54 finished with no restart and no error. Until this afternoon README and STATUS still said that a soak of the whole stack does not exist. After the merge I stopped the stack and cleaned up Docker.
+Two PRs merged today: #278 (the whole-stack soak: script, phases and report) and #279 (a docs-only follow-up). The 48-hour soak that I started on Tuesday at 12:54 finished with no restart and no error, and #278 brings its evidence into `main`. Until this afternoon README and STATUS still said that a soak of the whole stack does not exist, which #279 fixes. After the merges I stopped the stack and cleaned up Docker.
+
+**Commits Merged**
+
+| PR | Commit | Message |
+|---|---|---|
+| #278 | `HASH278` | ops: soak of the whole stack with materializer, service load and checkpoint phases |
+| #279 | `5599b3c` | docs: README, STATUS and CHANGELOG list the 48-hour whole-stack soak as delivered |
+
+The soak is run by `scripts/soak_full_stack.py` (#278), and the result is in `docs/soak-full-stack.md`.
 
 **Soak | Result of the 48 Hours**
 

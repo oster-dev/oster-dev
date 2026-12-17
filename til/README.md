@@ -17,7 +17,7 @@ Two PRs merged today: #278 (the whole-stack soak: script, phases and report) and
 
 | PR | Commit | Message |
 |---|---|---|
-| #278 | `HASH278` | ops: soak of the whole stack with materializer, service load and checkpoint phases |
+| #278 | `a95e000` | ops: soak of the whole stack with materializer, service load and checkpoint phases |
 | #279 | `5599b3c` | docs: README, STATUS and CHANGELOG list the 48-hour whole-stack soak as delivered |
 
 The soak is run by `scripts/soak_full_stack.py` (#278), and the result is in `docs/soak-full-stack.md`.

@@ -7,6 +7,60 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 17, 2026
+
+**FeatureForge | The 48-Hour Soak Passed, README and STATUS Stopped Contradicting It, and the Stack Is Torn Down**
+
+One PR merged today: #279, a docs-only follow-up to the soak PR #278. The 48-hour whole-stack soak that I started on Tuesday at 12:54 finished with no restart and no error. Until this afternoon README and STATUS still said that a soak of the whole stack does not exist. After the merge I stopped the stack and cleaned up Docker.
+
+**Soak | Result of the 48 Hours**
+
+- Default configuration, 24-hour dedupe TTL, materializer, service load and checkpoint phases. No restart and no error over the whole run.
+- The dedupe state grew to 312 MB in the first 24 hours and then stayed flat for the next 24 hours. My extrapolation on Tuesday was about 300 MB at the 24-hour mark, so the curve bent where I expected it.
+- Freshness stayed between 605 and 666 s against the SLO of 900 s, the same sawtooth as in the first hours.
+- This is the check that I wrote down on Tuesday: a flat curve in the first hours proves little, and the plateau after the TTL is the evidence.
+
+**Docs | README, STATUS, CHANGELOG (#279)**
+
+- README (Operations section): "Not yet built" lists only the metrics of the stores now, and it links the 48 h soak report.
+- STATUS: updated the Operations row, the open-items line and the alert-rules paragraph, and moved "Last updated" to 2026-12-17.
+- CHANGELOG: one bullet under `## Unreleased` with the soak result.
+- I checked the open item from Tuesday about v0.1.0 in the README. It was already correct: 1.0.0 follows v0.1.0, and `release: v1.0.0 (#266)` is on `main`. Nothing to change.
+- The text replacements run through a script that aborts if a sentence is not found exactly once. That guard is why none of the edits could land in the wrong place.
+
+**Cleanup | Stack, Volumes, Build Cache**
+
+- The stack ran under the Compose project name `featureforge-stream`, so I stopped it with `docker compose -p featureforge-stream down --remove-orphans`. That removed 16 containers and the network, including the MLflow and ML staging containers.
+- Ten `featureforge` volumes were removed. Docker showed 28 GB of volumes at 99 % reclaimable once nothing ran.
+- `docker builder prune` freed 16.17 GB of build cache. `docker image prune -f` freed 0 B, because it only removes untagged images.
+- `featureforge_redis-data` could not be removed at first. An old container from the batch path, started once with `docker run --name`, still held it.
+
+**What Went Wrong**
+
+- My script looks for a `### Added` heading in the CHANGELOG. This file has plain bullets under `## Unreleased`, so the script printed a note and skipped that edit. The commit message and the PR description both mentioned the CHANGELOG, which was wrong at that point. I caught it while reading the output, added the bullet in a second commit and corrected the PR description.
+- After the squash merge, `git branch -d` said "not fully merged". The squash commit has a different hash than my branch commits, so Git cannot tell. I checked that `main` had all three files and used `-D`.
+- I assumed `docker compose down` would find the stack. It uses the project name of the current folder, so I needed `-p featureforge-stream`, and the leftover Redis container needed `docker rm`.
+
+**What I Deliberately Skipped**
+
+- A new release tag. The docs changes go under `Unreleased`, and 1.0.0 stays as it is.
+- A comparison with the `compose.scale.yml` configuration. The soak covers the default configuration only.
+- `docker image prune -a`. About 21 GB of tagged images stay until I need the space.
+- A longer soak. 48 hours cover two full TTL periods, which is what the question needed.
+
+**What I Understood**
+
+- A result is not delivered until README and STATUS say the same thing as the report. A repo whose claim is "every guarantee links to its proof" cannot list a finished soak as not built.
+- A soak with a TTL has a built-in clock. Writing the probe down before the start (the 24-hour mark) made the result easy to read: 312 MB, then flat.
+- A script that edits text should abort on a count other than one, and it should print a loud note when it skips a step, as it did for the CHANGELOG.
+- A stopped container still pins its volumes, and a Compose project name decides which containers a command can see.
+
+**Takeaway**
+
+The soak is closed with a result I can point to: 48 hours, no restart, no error, a state that flattens after the TTL at 312 MB and a freshness of 605 to 666 s against 900 s. README, STATUS and CHANGELOG now agree with it, and the stack and its 28 GB of volumes are gone. 
+
+---
+
 ## December 16, 2026
 
 **FeatureForge | The 24-Hour Probe Is Passed: The Dedupe State Grows in a Straight Line and Then Stops at 312 MB**

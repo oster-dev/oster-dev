@@ -7,6 +7,85 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 18, 2026
+
+**FeatureForge | Embeddings from Spec to Materializer: Seven PRs in One Day, and a Status Page Back in Step**
+
+Seven PRs merged today (#280 to #286), all for one feature: embeddings in FeatureForge. The line runs from the spec type (ADR-024) over a Redis and a Cassandra store, a serving core and an HTTP endpoint to an Iceberg history table and a Kafka materializer (ADR-030). Each PR was one ADR, one module and its tests, and each one went through CI on its own. `STATUS.md` still said "Embeddings: planned, Not started" until #284, so part of the work was to bring the status page back in step with the code. Every CI run on `main` for these seven PRs finished green, 11 of 11 jobs each.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #286 | `20af415` | 11/11 | feat: embedding materializer from Kafka to Redis and history (ADR-030) |
+| #285 | `a98d76e` | 11/11 | feat: embedding history table with idempotent append and as-of read (ADR-029) |
+| #284 | `5a9a692` | 11/11 | feat: embedding endpoint with async read and metrics (ADR-028) |
+| #283 | `e7b7481` | 11/11 | feat: serve embeddings with a status per vector (ADR-027) |
+| #282 | `986c2f0` | 11/11 | feat: Cassandra store for embeddings with the newest-wins rule (ADR-026) |
+| #281 | `bb27b2e` | 11/11 | feat: Redis store for embeddings with a newest-wins write rule (ADR-025) |
+| #280 | `ac44067` | 11/11 | feat: embedding spec type and record parser (ADR-024) |
+
+**Embeddings | The Layers, One ADR Each**
+
+- **ADR-024 (#280):** an embedding is its own spec kind. A vector has no window and no aggregation, so it does not use `FeatureSpec` or `FeatureRecord`. The record parser checks the dimension, and for a normalized spec the unit length.
+- **ADR-025 and ADR-026 (#281, #282):** a Redis store and a Cassandra store share one write rule: the newest observation time wins, in any arrival order.
+- **ADR-027 (#283):** the serving core answers every requested vector with one of four statuses and never fills a missing vector.
+- **ADR-028 (#284):** `POST /v1/embeddings/lookup` serves the core from Redis. A malformed request answers 422, and a backend failure answers 200 with `backend_error` entries, as for features. The route exists only when the app gets an embedding server. Embeddings have their own metrics, and `/readyz` needs both servers.
+- **ADR-029 (#285):** one Iceberg table per spec, in the layout of ADR-011, with an idempotent append and a read "as of" a point in time.
+- **ADR-030 (#286):** a command reads the topic of the spec, writes Redis, appends the evidence and then commits the Kafka offset.
+
+**Finding | Identity Is Not Payload**
+
+- The history table of a feature can use "same update id means same row", because the counts are part of the identity. For a vector this is wrong. If the vector were part of the hash, a second, different vector for the same entity and time would look like a new update.
+- So `update_id` hashes spec, version, entity and observation time. The vector and the model version are payload. A known id with the same payload is dropped, and the first publication time wins. A known id with another vector or model version raises `EmbeddingHistoryConflict`, and a batch with a conflict writes nothing.
+- The table stores float32, so the comparison runs on float32. A vector with `0.1` in every position must not be a conflict on the second delivery. A test pins this.
+- `read_as_of` returns per entity the newest observation published at or before the given time. A late arrival stays invisible until its publication time. A test publishes an older observation two hours after a newer one and checks that the newer one wins.
+- The materializer is a second module and not a generalised loop. It reuses `commit_offset` and the metrics and copies about 100 lines of the Kafka loop, so the 14 tests of the feature path stay untouched. ADR-030 names the duplication.
+- Evidence is recorded for every write outcome except `stale`. A test with a real history table on a local SQL catalog sends the same three messages twice and checks that the second pass adds no row.
+
+**Tests | What Was Shown**
+
+- 1843 unit tests passed before #280. The run on the branch of #284 showed 1880 passed in 176.89 s.
+- #284: 4 Redis integration tests through `TestClient` against a real Redis, with one dead-Redis case that returns `backend_error` for both entries and `/readyz` 503.
+- #285: 16 unit tests on a local SQLite catalog, with no Docker.
+- #286: 9 unit tests with a fake consumer, store and history. The last local run of the doc index, CI coverage and materializer tests showed 17 passed.
+- CI: 11 of 11 jobs green on every one of the seven PRs.
+- The order Redis write, evidence append, offset commit is shown with fakes only. No test has run Kafka, Redis and Iceberg together for embeddings.
+
+**What Went Wrong**
+
+- I wrote the materializer file on `main` before I created the branch. Nothing was lost, because an untracked file follows `git checkout -b`, but the order was wrong. Branch first, then the first file.
+- A `grep --include=*.yaml` failed in zsh with "no matches found". The shell expanded the glob before `grep` saw it. Quote it: `--include='*.yaml'`.
+- `mypy tests/unit/...` alone reported `import-untyped` for `featureforge`. The package is installed without `py.typed`, so mypy needs `src` on the command line. A later "no attribute `materialize_embedding`" came from a stale cache, and `rm -rf .mypy_cache` fixed it.
+- Seven tests of the materializer failed on `embedding must have unit length, got 1.183216`. My test vectors were not normalized, and the spec is. This was the proof that the parser really runs inside the materializer, which the history tests never touch.
+- An edit script, started a second time, aborted on its anchor check. It checks all anchors before it writes anything, so the second run changed nothing.
+- `STATUS.md` said "Not started" for embeddings while five PRs were already merged. The page was wrong for most of the day.
+
+**What I Deliberately Skipped**
+
+- A Kafka integration test for embeddings and a producer for the topic `user-embeddings.validated.v1`. The topic is only a name in the spec.
+- A Compose service for the materializer.
+- A Spark read test of the `list<float>` column, and table maintenance (ADR-020) for the history table.
+- A latency measurement of the embedding endpoint. The numbers of ADR-016 describe the feature path only.
+- The Cassandra reader in the service, an alert rule for embeddings and similarity search.
+- A push-down of `published_at` in `read_as_of`. It filters in memory today.
+- A shared Kafka loop for both materializers.
+- Cleanup check of the old local branch `feat/embedding-spec-type` after the squash merge.
+
+**What I Understood**
+
+- In a history table, ask first what makes an update the same update. A vector has to stay out of the identity, and a different payload for the same identity is an error, not a new row.
+- Compare what the table stores, not what the caller sent. Float32 rounding turns a harmless redelivery into a false conflict.
+- Copying a loop can be the right call, if the tests of the old path stay green and the ADR names the duplication.
+- A status page lags the code unless every PR checks it. "Not started" stood next to five merged PRs.
+- A test that fails on a precondition (here, the unit length) can show more than a passing one: it proved that the parser runs where I wanted it.
+
+**Takeaway**
+
+Embeddings go from spec to materializer in seven small PRs, each with an ADR and its own tests, and every CI run is green with 11 of 11 jobs. `STATUS.md` now says "in progress" with the open parts named. What is shown: the write rule, the four serving statuses, the HTTP endpoint against a real Redis, the idempotent history table and the order of the materializer with fakes. What is not shown: a run with Kafka and Iceberg together, the latency of the endpoint, and Spark reading the vector column.
+
+---
+
 ## December 17, 2026
 
 **FeatureForge | The 48-Hour Soak Passed, README and STATUS Stopped Contradicting It, and the Stack Is Torn Down**

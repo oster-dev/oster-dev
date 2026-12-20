@@ -7,6 +7,97 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 19, 2026
+
+**FeatureForge | The Embedding Materializer Becomes a Service: Integration Test, Compose Service, Smoke Check and a Producer**
+
+Eight PRs merged on December 19 (#287 to #291 and #295 to #297), and a ninth (#298) was built in the evening and merged after midnight, so GitHub lists it under December 20. All nine belong to the embedding materializer of ADR-030. Yesterday's list of skipped items named a Kafka integration test, a producer, a Compose service and a Spark read test. All four are now on `main`. Every CI run finished green, 11 of 11 or 12 of 12 jobs.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #298 | `edee461` | 12/12 | feat: a producer for embedding records (ADR-030), built on Dec 19, merged after midnight |
+| #297 | `6e5043d` | 12/12 | ci: smoke check of the embedding materializer service |
+| #296 | `66af5a6` | 11/11 | fix: the embedding materializer waits for its topic and the group coordinator |
+| #295 | `8dcf673` | 11/11 | fix: StreamCommandStopped covers the embedding materializer |
+| #291 | `a8b8b21` | 12/12 | ops: Compose service for the embedding materializer (ADR-030) |
+| #290 | `d976088` | 11/11 | fix: the embedding materializer settles on an interval and on SIGTERM |
+| #289 | `146f389` | 11/11 | test: Spark reads the embedding history vectors that PyIceberg wrote (ADR-029) |
+| #288 | `ab26824` | 11/11 | docs: README lists 38 modules for the streaming CI job |
+| #287 | `723a1af` | 11/11 | test: embedding materializer from Kafka to Redis and history (ADR-030) |
+
+**Embedding Materializer | From Fakes to a Running Service**
+
+- **#287, the integration test:** the command runs against Kafka, Redis and the history table on one partition. Three updates are written, one older update is rejected as `stale`, the offset is committed, a restart changes nothing, and a replay under a new consumer group adds no second history row. It checks the end state, not the order of the three steps. The order stays shown by the fake consumer.
+- **#289, the Spark read:** Spark reads the vector of the history table as `array<float>`, written by PyIceberg (`test_embedding_history_spark_read.py`).
+- **#290, settling:** ADR-030 got an amendment. The pending evidence is appended and the offset is committed after `--commit-every` records, after `--commit-interval-seconds` (default 5) also when no record arrives, and on `SIGTERM` or `SIGINT`. A failure still raises without a settle.
+- **#291, the Compose service:** `embedding-materializer` runs under the profile `materializer`. It is one instance only, because the history append is not atomic (ADR-029).
+- **#296, the start:** the unbounded service waits for the first record of an empty topic and retries the committed offset for up to 60 s while the group coordinator is not ready. A bounded run still refuses an empty topic, and a missing topic still stops the command.
+- **#295, the alert:** the existing alert `StreamCommandStopped` covers the materializer, and Prometheus scrapes it as the job `embedding-materializer`.
+- **#297, the smoke check:** the CI job `embedding-materializer-smoke` starts Kafka, Redis and the service on fresh volumes in its own Compose project, checks that the service waits on an empty topic without a restart, and checks the history rows and the committed offset after a restart.
+- **#298, the producer:** `python -m featureforge.streaming.produce_embedding` writes deterministic records into the topic of an embedding spec (next section). The smoke check now uses it.
+- **#288, the docs:** the README lists 38 modules for the streaming CI job.
+
+**Finding | A Bounded Run Does Not Show a Service**
+
+- The first version of the materializer settled its evidence and its offset only after `--commit-every` records and at the end of a bounded run. A bounded run always reaches that end, so every test was green. A service with little traffic kept its history and its offset open without limit and lost both on `SIGTERM` (ADR-030, amendment of 2026-12-19).
+- The settle now has three triggers: a count, a time and a signal. Each one alone leaves a gap. A count alone waits for traffic that may not come, and a stop alone never runs for a service that is never stopped.
+- The start had the same blind spot. A bounded run refuses an empty topic, but a service that starts before its first record has to wait for it, and it has to wait for the group coordinator as well. Two integration tests now start the command without `--bounded` (STATUS.md).
+- A limit that stays and is written down in ADR-030: a crash between the Redis write and the settle can leave a version out of the history. The replay finds the older record `stale` against a newer one that Redis already holds and appends no evidence for it, so `published_as_of` does not know a version that the service answered with. A stop by `SIGTERM` settles first and does not cause this.
+
+**Producer | The Other End of the Contract**
+
+- The vectors come from `random.Random(seed)` and `struct`, with no new dependency. The spec says `normalized: true`, so every vector is divided by its norm and rounded to float32. The parser accepts a unit length with a tolerance of `1e-3`.
+- N entities get K updates each, in rounds. The last round is at `--end` and earlier rounds lie one step before each other. A first draft had `--start`, but with the default "now" the later updates would lie in the future.
+- Every record passes `parse_embedding_record` before the send, so the producer cannot send what the materializer refuses. The Kafka key is the entity value.
+- Delivery callbacks and a flush count what Kafka confirmed. A full queue is waited out, the producer is idempotent, and the exit code is 1 when a delivery fails or a record stays undelivered. The producer does not create the topic.
+- The smoke check sends 3 entities with 2 updates each, 6 records, and expects 6 history rows and 3 Redis keys. It waits on the row count and not on a log line, because a settle can split a batch into two parts.
+
+**Tests | What Was Shown**
+
+- Producer: 14 test cases with a fake producer. They cover parser acceptance, dimension and unit length, determinism per seed, update times, keys, a full queue, a refused record that is never sent, a failed delivery, undelivered records and refused arguments.
+- Local run before the PR: Ruff and mypy clean (92 source files), 30 passed for the producer and materializer unit modules, 48 passed for the doc, status, README, workflow and changelog tests.
+- Local smoke run: the producer delivered 6 of 6, the history held 6 rows, Redis held 3 keys, and after a restart the service resumed at offset 6 with 6 rows.
+- CI: 11 of 11 or 12 of 12 jobs on every one of the nine PRs.
+- Not shown: the order Redis write, evidence append and offset commit against real services (the integration test checks the end state only), the `--rate` pacing of the producer, and a crash between the Redis write and the settle.
+
+**What Went Wrong**
+
+- I planned for an outcome that I had not seen. I wrote down a replay outcome `unchanged`, but the tests show only `written` and `stale`. The smoke run settled it: all six records were `written`, because the newer observation comes last for each entity.
+- The first smoke design waited on a log line such as "4 of 4". A settle can split the six records into two batches and the line would never match. I replaced it with a poll on the row count that retries when reading the catalog fails.
+- After the code was done, `STATUS.md` still said "a producer for the topic" is not built, in two places, and three documents said "two records". A `grep` for the old claim found them.
+- The edit script aborted on its anchor check, because that sentence stands twice in `STATUS.md`. I used longer anchors and kept the rule that each anchor must match exactly once.
+- `git branch -d` refused to delete the merged branch ("not fully merged"). A squash merge creates a new commit, so Git does not see the branch as merged. The squash commit on `main` is the proof.
+- librdkafka logged `Coordinator load in progress: retrying` once, on a freshly started broker. The idempotent producer retries on its own and delivered all six records.
+  
+**What I Deliberately Skipped**
+
+- A latency measurement of the embedding endpoint.
+- The Cassandra reader in the service.
+- An alert rule for embeddings.
+- Similarity search.
+- A shared Kafka loop for both materializers.
+- A producer that reads a model. The one built writes synthetic vectors.
+- A test of the order of the three steps against real services.
+- A test of the `--rate` pacing.
+
+**What I Understood**
+
+- A bounded run hides what a service does. Test the unbounded command, its start on an empty topic and its stop by signal.
+- A settle needs a trigger for each way a service can idle or stop: a count, a time and a signal.
+- Generated test data shows more than two handwritten records. It gave several entities, several rounds and one Redis key per entity.
+- Wait for a state, not for a log line. Rows in a table stay true when a batch splits.
+- A producer should use the parser of its consumer. Then it cannot send what the consumer refuses, and the spec (`normalized: true`) decides what a valid vector is.
+- A status page lags the code, as it did yesterday. After a change, search for the old claim and not only for the new one.
+- After a squash merge, `git branch -d` refuses. Check that the squash commit is on `main`, then delete with `-D`.
+
+**Takeaway**
+
+The embedding materializer is now more than a module with fakes: it runs as a Compose service, starts on an empty topic, settles on a count, a time and a signal, resumes at its committed offset after a restart, and is fed by a producer that validates every record. Three kinds of evidence exist: unit tests with fakes, an integration test against Kafka, Redis and the history table, and a smoke check of the service in CI. What is not shown: the order of the three steps against real services, the latency of the endpoint, and the crash window between the Redis write and the settle.
+
+---
+
 ## December 18, 2026
 
 **FeatureForge | Embeddings from Spec to Materializer: Seven PRs in One Day, and a Status Page Back in Step**

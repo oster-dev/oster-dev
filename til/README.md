@@ -7,6 +7,105 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 20, 2026
+
+**FeatureForge | Alert Rules, Two Drills, a Skip for Refused Records and the First Latency Measurement of the Embedding Endpoint**
+
+Six PRs merged on December 20 (#299 to #304). GitHub lists #298 under December 20 as well, but it belongs to yesterday's entry. #304 was merged late in the evening, and GitHub lists it under December 21. Every CI run finished green, 12 of 12 jobs.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #304 | `27854a4` | 12/12 | feat: the embedding endpoint is measured and EmbeddingServiceLatencyHigh watches it (ADR-028) |
+| #303 | `bed59a5` | 12/12 | feat: the embedding materializer counts and skips a rejected record (ADR-031) |
+| #302 | `1059118` | 12/12 | docs: the drills overview says nine drills, and the count test reads it |
+| #301 | `1dbab65` | 12/12 | fix: the embedding materializer settles before a refused record raises, with a drill and a runbook |
+| #300 | `54d2e4e` | 12/12 | feat: drill of the embedding materializer in a restart loop |
+| #299 | `928ce4d` | 12/12 | feat: alert rules for the embedding endpoint |
+
+**Alerts and Two Drills | From a Restart Loop to a Refused Record**
+
+- **#299, the first alerts:** `EmbeddingServiceBackendErrors` (critical, more than 1 percent `backend_error` for 2 minutes) and `EmbeddingServiceStaleEntries` (warning, more than 10 percent `stale` for 10 minutes) read the embedding metrics of the endpoint. Each has a runbook (`embedding-service.md`) and a `promtool` test. The documents then counted sixteen alert rules.
+- **#300, the restart loop:** `scripts/drill_crash_loop.py` puts the materializer into a restart loop with one record that the parser refuses. Docker started it 19 times in 10 minutes with pauses of up to 60 s. `StreamCommandStopped` fired 135 s to 140 s after the fault, as after a stop.
+- **#301, the settle before the raise:** the materializer settles its pending evidence and its offset before it raises on a refused record. The committed offset then stands on that record, so skipping it with `kafka-consumer-groups --reset-offsets` loses no history row. Before the change a skip lost history rows. `scripts/drill_poison_record.py` shows it and compares the rows, and `stream-process-stopped.md` has the steps.
+- **#302, the count test:** the drills overview says nine drills, and a test reads that number.
+
+**ADR-031 | Count and Skip a Refused Record**
+
+- The materializer no longer stops at a record that the parser refuses. It counts it under one of four outcomes, `rejected_tombstone`, `rejected_invalid_encoding`, `rejected_invalid_json` and `rejected_embedding_contract_violation`, and goes on.
+- It stops after more than `--max-consecutive-rejected` (default 100) refused records in a row, so a broken producer cannot make the service drop everything without notice.
+- `StreamRecordsRejected` covers the outcomes.
+- The drill `scripts/drill_poison_record.py` measures the skip. With one refused record the service is not restarted, the count in Prometheus is 1, the group has caught up 7.0 s after the last record, no history row is missing and no alert is active. With three refused records 20 s apart `StreamRecordsRejected` is `pending` after 45 s.
+- The report keeps the measurement of the offset reset from before ADR-031. The script of that measurement is the one of commit `1dbab65`.
+- Shown only by unit tests, not by the drill: the limit of 100 records in a row.
+
+**Latency | The First Measurement of the Embedding Endpoint (#304)**
+
+- `scripts/benchmark_embedding_serving.py` fills Redis with vectors of a chosen dimension, starts the service with the embedding spec and drives it with the open load of the feature benchmark. It reads the duration histogram of the service before and after each run, and a probe checks that every entry is `ok` and has a vector of the dimension.
+- `scripts/benchmark_feature_serving.py` picks the path and the payload by `FEATUREFORGE_BENCH_TARGET`. Without the variable nothing changes, so the old reports stay comparable.
+- Setup: Apple M4 Pro, one uvicorn process, one Redis container on the same machine, 100,000 users, 5 entries per request, 3 runs of 30 s per rate.
+
+| Dimension | Response | Highest rate with a client p99 up to 25 ms | Saturation | CPU per request |
+|---|---|---|---|---|
+| 8 | 2,009 B | 4,000 req/s | about 5,700 req/s | about 0.2 ms |
+| 128 | 14,529 B | 1,000 req/s | about 2,040 req/s | about 0.6 ms |
+| 768 | 82,219 B | 300 req/s | about 470 req/s | about 2 ms |
+
+- **The alert:** `EmbeddingServiceLatencyHigh` (warning) fires when the p99 of `featureforge_embedding_lookup_duration_seconds` is above 50 ms for 5 minutes. Two `promtool` cases show it firing and staying silent. The runbook has the limits, and the documents count seventeen alert rules.
+- **The report:** `docs/benchmarks-embeddings.md` is built from the four JSON files in `docs/benchmarks/`.
+
+**Finding | The Size of the Vector Decides the Limit**
+
+- The spec of the repository has `dim: 8`. A measurement with it alone would have named a limit about twelve times higher than the one at 768 numbers per vector. The response grows from 2 KB to 82 KB, and one process saturates at about 5,700, 2,040 and 470 req/s.
+- Past the limit the service keeps answering with status 200 and fails single entries with a `TimeoutError`. At 768 numbers and 500 req/s 3.7 to 6.0 percent of the entries failed, with 0 HTTP errors. The status code does not show the degradation, the status of each entry does.
+- The threshold of 50 ms is the default budget (`--budget-ms`), the socket timeout of the Redis read, and a bucket edge of the histogram. The 25 ms of the feature rule did not fit: at 768 numbers and 50 req/s the histogram p99 is 24.7 to 34.4 ms without any overload.
+- The histogram interpolates inside a bucket. In 11 of 48 runs without saturation its p99 is above the client p99 of the same run, which a measurement inside the lookup cannot be. A threshold therefore sits on a bucket edge.
+- Client latency at saturation includes the queue of the load generator. The generator holds at most `min(32, rate per worker / 10)` connections per worker, so the server number and the client number tell different parts of the story.
+
+**Tests | What Was Shown**
+
+- #303, local run before the PR: 185 passed for the drill, alert, runbook, status, changelog, README, link and ADR tests.
+- #304: 10 new unit tests for the benchmark script (spec facts, dimension rewrite, record template, payloads, path switch, seed marker, probe, quantile and histogram parsing), 159 passed for the benchmark and serving tests, 234 passed for the alert, runbook, document, status, README, changelog, link, ADR and benchmark tests, Ruff clean on the new files.
+- `promtool check rules` finds 17 rules, and `promtool test rules` passes with the two new cases.
+- Measurement: three dimensions, 6 to 8 rates each, 3 runs per rate, four JSON reports with the environment and the commit.
+- CI: 12 of 12 jobs on all six PRs.
+- Not shown: how the alert on the event loop reacts when the process is saturated but its lookups still end within the budget (8 numbers at 6,000 req/s has a histogram p99 of 48 ms and no failed entry), the time between a fault and the alerts for the endpoint, the cause of the higher latency at low rates, and vectors with varied values (every user holds the same vector).
+
+**What Went Wrong**
+
+- I aborted the run for 768 numbers with Ctrl-C because the display had timed out and I thought the run was no longer usable. `caffeinate -i` holds the system awake, not the display, so the run would have been fine. The script wrote its report only at the end, so I lost the whole run, about 11 minutes. It now writes the finished rows into a `.partial.json` after each run, and I use `caffeinate -dims`.
+- My first explanation for the higher latency at low rates was a cold service after a short warm-up. It did not hold, because the effect stays with a 10 s warm-up and runs of 30 s. The cause is open and written down as open.
+- I assumed 128 connections at saturation. The generator uses `min(32, ceil(rate per worker / 10))` per worker, which is 52 in all at 500 req/s. After the correction the service time at saturation matched the number of connections divided by the throughput.
+- All four reports say `dirty: true`. The first two ran before the script was committed and carry the hash of `main`. The later two were written while their own output files were still untracked. Next time I write to `output/` and copy the file afterwards.
+- After the new alert the document count test failed for six documents, among them two SVG images that say "sixteen", and the runbook test failed until the runbook named the alert. One patch fixed all of them. It holds every edit in memory and writes only when every anchor matched exactly once.
+
+**What I Deliberately Skipped**
+
+- A drill that measures the time between a fault and the alerts for the endpoint.
+- The cause of the higher latency at low rates.
+- A test of how the alert on the event loop reacts to a saturated process within the budget.
+- Vectors with varied values and entries per request other than 5.
+- More than one serving process, because there is no scale-out yet.
+- Still open from yesterday: the Cassandra reader in the service, similarity search, a shared Kafka loop for both materializers, a producer that reads a model and a test of the order of the three steps against real services.
+
+**What I Understood**
+
+- Measure at the size that production has. The demo spec hid a factor of about twelve in the limit.
+- Take the threshold of an alert from a number that the system already has, here the budget of 50 ms, and put it on a bucket edge, because `histogram_quantile` interpolates inside a bucket.
+- A status code of 200 does not show a degraded answer. Count the status of each entry.
+- Save the rows of a long run after each step. Then an abort costs one step and not the whole run.
+- Know what the tool holds awake. `caffeinate -i` is not `-d`.
+- Show the range of three runs and not one number. At 128 numbers and 2,000 req/s the p99 of 24.3 to 26.0 ms sits right on the target of 25 ms, so that rate is not a safe limit.
+- Test an explanation before writing it down. The first one for the low-rate latency was wrong.
+- A skip is only safe when the service settled before it raised, and it needs a limit in a row, so that a broken producer does not make it drop everything.
+
+**Takeaway**
+
+The embedding endpoint now has numbers and an alert that rests on them: one process answers 4,000, 1,000 and 300 req/s within a client p99 of 25 ms for vectors of 8, 128 and 768 numbers, saturates at about 5,700, 2,040 and 470 req/s, and fails entries with a timeout past that while the status code stays 200. The materializer counts and skips a refused record, and the drills show it. Three kinds of evidence exist: unit tests, drills with a report each and a benchmark with four JSON reports. What is not shown: the time between a fault and the alerts for the endpoint, the cause of the latency at low rates, and a saturated process whose lookups stay within the budget.
+
+---
+
 ## December 19, 2026
 
 **FeatureForge | The Embedding Materializer Becomes a Service: Integration Test, Compose Service, Smoke Check and a Producer**

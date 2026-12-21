@@ -7,6 +7,133 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 21, 2026
+
+**FeatureForge | A Drill for the Embedding Endpoint, a Finding That Reversed Itself and the Lag of the Event Loop**
+
+Four PRs merged on December 21 (#305 to #308). GitHub lists #304 under December 21 as well, but it belongs to yesterday's entry. #308 was merged at night, and GitHub lists it under December 22. Every CI run finished green, 12 of 12 jobs.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #308 | `b065225` | 12/12 | feat: the embedding drill records the lag of the event loop (ADR-028) |
+| #307 | `cd64a65` | 12/12 | feat: the embedding endpoint takes the size of its Redis pool, and the drill measures it (ADR-028) |
+| #306 | `47ece15` | 12/12 | feat: the embedding drill widens the connections of the load generator (ADR-028) |
+| #305 | `cdae2b6` | 12/12 | feat: a drill for the embedding endpoint with a stopped Redis and with an overload (ADR-028) |
+
+**The Drill | A Stopped Redis and an Overload (#305)**
+
+- `scripts/drill_embedding_endpoint.py` starts `scripts/benchmark_embedding_serving.py` with its own service on port 18080, keeps a constant rate on it, reads the metrics of the service once per second and asks Prometheus for the state of three alerts every 5 s. The scenario `outage` stops the Redis container after 60 s, waits 180 s, starts it again and keeps the load on for 180 s more. The scenario `overload` changes nothing and holds a rate above the limit of one process for 720 s. The report is `docs/drills/embedding-endpoint.md`, and every run keeps its data as JSON and CSV. The documents count ten drills now.
+- Five checks decide an outage: no `ok` or `missing` entry during it, at least 99 percent `backend_error`, a p99 within the budget, the alert firing within 60 s after the store start, and the entries `ok` again within 60 s.
+- The outage ran at 1,000 requests per second with 128 numbers per vector (about 5,000 entries per second), two runs. Every entry is a `backend_error`, never `ok` or `missing`, so a missing store cannot look like a user without a vector. A refused connection fails fast, and the time inside the service stays at about 2 ms.
+- `EmbeddingServiceBackendErrors` is pending 30.6 s to 30.7 s after the stop and fires 146.4 s to 151.3 s after it, which is the pending time plus the 2 minutes of `for`. It fires before Redis comes back and resolves 132.0 s to 137.1 s after the start.
+- The overload ran twice: 768 numbers at 500 req/s and 8 numbers at 6,000 req/s.
+
+| Overload | Rate reached | Failed entries | Lookup p99 | BackendErrors firing | LatencyHigh firing | EventLoopLate firing |
+|---|---|---|---|---|---|---|
+| 768 numbers, 500 req/s, 52 on the wire | 463 req/s | 81,685 of 1,850,000 (4.4 %) | 244.3 ms | 180.9 s | 320.2 s | 341.6 s |
+| 8 numbers, 6,000 req/s, 128 on the wire | 5,437 req/s | 0 of 22,200,000 | 48.2 ms | never | never | never |
+
+- With 768 numbers all three alerts fire and the entries time out with 0 HTTP errors. With 8 numbers none does. #305 concluded that a process at its limit raises no alert, and named the cap of 128 requests on the wire as the limit of that finding.
+
+**A Finding That Reversed | The Cap of the Load Generator (#306)**
+
+- The generator holds at most `min(connections, rate per worker / 10)` requests on the wire per worker: 52 in all at 500 req/s and 128 at 6,000 req/s. The benchmark had `--connections`, the drill did not pass it. #306 passes it on only when it is set, and the file names carry `-c<connections>`.
+- With `--connections 512` (150 per worker, 600 in all) the same overload with 8 numbers gives 4,732 req/s instead of 5,437, which is 13 percent less. 1,585 of 22.2 million entries (0.007 percent) fail with a `TimeoutError`, the histogram p99 of the lookup duration sits in the top bucket (250 ms or more) in every minute, and the median from send to response is 122.6 ms, which is 600 requests divided by 4,732 req/s.
+- `EmbeddingServiceLatencyHigh` is pending after 10.1 s and fires after 313.7 s, the pending time plus its 5 minutes of `for`. `EmbeddingServiceBackendErrors` and `FeatureServiceEventLoopLate` stay silent.
+- So "a process at its limit raises no alert" held only behind the cap. With enough requests in flight the latency alert is the one that sees a saturated process with small vectors. The README, STATUS, the runbook, the changelog, the report and the image say so now.
+
+**The Pool Is Not the Wait (#307)**
+
+- The reader waits without a limit for one of 40 Redis connections (`max_connections=40`, `timeout=None`). #306 named that pool as a likely place of the wait, but it was not measured. #307 makes the size an option: `featureforge-serve --redis-pool-size <n>` (default 40, a value below 1 is refused), passed through `build_embedding_server(pool_size=)`, the benchmark and the drill. The file names carry `-p<size>`, and ADR-028 has a bullet for it.
+- The same overload (8 numbers, 6,000 req/s, 600 on the wire) ran twice with 40 connections and once with 200:
+
+| Measure | 40, run 1 | 40, run 2 | 200 |
+|---|---|---|---|
+| Rate reached | 4,732 req/s | 5,031 req/s | 5,449 req/s |
+| CPU of the service | 0.91 cores | 0.91 cores | 0.97 cores |
+| Failed entries (of 22,200,000) | 1,585 | 1,735 | 3,930 |
+| Lookup p99 | 250.0 ms | 249.1 ms | 246.7 ms |
+| Send to response p50 / p99 | 122.6 / 261.4 ms | 116.2 / 243.2 ms | 108.1 / 226.7 ms |
+| `EmbeddingServiceLatencyHigh` firing | 313.7 s | 318.5 s | 325.6 s |
+
+- A pool five times as large does not remove the wait. The rate is 8 to 15 percent higher, which is little more than the 6 percent between the two runs with 40, the p99 stays in the top bucket, and the requests wait in front of a process that runs at about one core.
+- The failed entries more than doubled. The pool waits outside of the 50 ms budget, so a larger pool may move part of the wait into reads that have the budget as their timeout. That fits the numbers and was not tested.
+
+**The Lag of the Event Loop (#308)**
+
+- The report said that the event loop is not late. I had read that from the silent alert and had not measured it. The watcher sleeps for 20 ms and records how late the loop wakes it, so a free loop gives 50 wake-ups per second. `FeatureServiceEventLoopLate` fires when the p99 of that lag, over a 5 minute rate, is above 50 ms for 5 minutes. A query against Prometheus showed a p99 of 17 to 20 ms with 40 connections and 41 to 43 ms with 200, below the limit.
+- #308 puts the lag into the drill. It reads the lag histogram from the metrics of the service and reports the wake-ups per second, the mean, the p99 and the share of wake-ups later than 50 ms, as `steady_lag` for an overload, `baseline_lag` for an outage and `lag` for every minute. The keys exist only when the scrapes carry the histogram, and the CSV and `parse_metrics` stay as they were. The p99 is interpolated inside a bucket like `histogram_quantile`.
+- Four runs of 300 s with 8 numbers:
+
+| Offered load | Rate reached | CPU | Failed entries | Lookup p99 | Lag mean / p99 | Wake-ups per s |
+|---|---|---|---|---|---|---|
+| 1,000 req/s | 1,000 | 0.46 | 265 (0.017 %) | 3.6 ms | 0.02 / 0.5 ms | 49.9 |
+| 3,000 req/s | 2,999 | 0.62 | 0 | 2.3 ms | 0.00 / 0.5 ms | 50.0 |
+| 4,000 req/s | 3,998 | 0.68 | 200 (0.003 %) | 7.3 ms | 0.03 / 1.7 ms | 49.9 |
+| 6,000 req/s, 600 on the wire | 5,041 | 0.91 | 630 (0.007 %) | 249.1 ms | 1.74 / 18.2 ms | 46.0 |
+
+- Up to 4,000 req/s the loop is free. At 6,000 req/s it is saturated and late, but the p99 of the lag stays below the 50 ms of the alert, which is why it is silent. With 200 connections the mean lag is about 11.5 ms and the loop wakes the watcher 31.7 times per second.
+- Entries also fail at 1,000 and 4,000 req/s, while the loop is free: 265 and 200, and none at 3,000. At 1,000 req/s they fall into the third and fourth minute, at 3,000 and 4,000 req/s into the first. A snapshot of Redis does not explain them, its last fork took 1.2 ms. The rare timeouts do not come from saturation alone, and the cause is open.
+
+**Finding | Three Alerts See Three Different Things**
+
+| Run | BackendErrors | LatencyHigh | EventLoopLate |
+|---|---|---|---|
+| 768 numbers, 500 req/s, 52 on the wire | 180.9 s | 320.2 s | 341.6 s |
+| 8 numbers, 6,000 req/s, 128 on the wire | never | never | never |
+| 8 numbers, 6,000 req/s, 600 on the wire (three runs) | never | 313.7 s to 325.6 s | never |
+
+- `EmbeddingServiceBackendErrors` counts failed entries above 1 percent. It fires at 4.4 percent and stays silent at 0.007 percent.
+- `EmbeddingServiceLatencyHigh` watches the duration of the lookup. It fires when many requests wait in front of the process, whether the entries fail or not.
+- `FeatureServiceEventLoopLate` watches how late the loop wakes a task, which is the longest block. It fires with 768 numbers, where one answer is 82 KB, and stays silent with 8 numbers, where many small requests form a queue. That reading fits the numbers and was not tested.
+- The lag of healthy runs is small: a p99 of at most 1.7 ms up to 4,000 req/s, and at most 5.0 ms per minute in an outage run with 128 numbers (a local run that is not kept in the data). Saturated runs with 8 numbers have 18 ms and more. A p99 threshold of about 10 ms would separate them, but the lag of the feature service at a high, healthy rate is not measured, so the rule stays at 50 ms.
+
+**Tests | What Was Shown**
+
+- Unit tests of the drill: 12 (#305), 13 (#306), 14 (#307) and 17 (#308). #307 added two tests for the pool size in `test_embedding_service_api.py` (it reaches the connection pool, a size below 1 is refused), and #308 added three (the lag of a window from two scrapes, the quantile like Prometheus, a window without lag).
+- 286, 287 and 290 passed for the drill, document, README, status, changelog, link, alert, runbook and benchmark tests (#306, #307, #308). Ruff and mypy clean on the changed files.
+- Eleven runs are kept in `docs/drills/data/embedding-endpoint/`: two outages, the overload with 768 numbers, the overload with 8 numbers behind the cap, with 600 on the wire, with a pool of 40 and one of 200, and four runs of 300 s for the lag.
+- CI: 12 of 12 jobs on all four PRs.
+- Not shown: the cause of the rare timeouts at healthy loads, the lag of the feature service at a high, healthy rate, the CPU of Redis and of the Docker network, the overload with 768 numbers behind more than 52 requests on the wire (the generator allows 13 connections per worker at that rate), and vectors with varied values (every user holds the same vector).
+
+**What Went Wrong**
+
+- I wrote that a process at its limit raises no alert after one run behind a cap of 128 requests on the wire. The report named the cap, but the README, STATUS, the runbook and the image said "raises none" without it. #306 reversed it and fixed every place.
+- I wrote that the event loop is not late because its alert was silent. A silent alert says that a threshold was not crossed, not why. The lag was 18 to 43 ms, and #308 corrected the sentence.
+- My first explanation of the wait, the pool of 40 connections, did not hold. A pool of 200 changed the rate by less than I expected and doubled the failed entries.
+- My guess that a snapshot of Redis causes the failures at low rates did not hold either: the fork took 1.2 ms, and the failures do not sit where the snapshots do.
+- The second drill run refused to start, because `EmbeddingServiceLatencyHigh` was still firing from the run before. The guard did its job. I waited 7 minutes and started it again.
+- `max_in_flight` in the benchmark report (234,027 in one run) counts the queue of the load generator and not the requests on the wire, so it is not the number of connections. A `grep --include=*.yml` also failed in zsh until I quoted the pattern.
+- A third outage run fell outside the ranges of the two in the report (pending 20.6 s, firing 141.7 s, resolved 126.9 s). I did not add it, because that would change every range of the outage section.
+
+**What I Deliberately Skipped**
+
+- A new threshold for `FeatureServiceEventLoopLate`. It needs the lag of the feature service at about 4,000 req/s first.
+- A shorter `for` for `EmbeddingServiceLatencyHigh`. With 2 minutes it would have fired after about 130 s instead of 314 s, but it is not tested against a short spike.
+- The cause of the rare timeouts at healthy loads, and of the higher latency at low rates.
+- The CPU of Redis and of the Docker network during an overload.
+- The third outage run, vectors with varied values and more than one serving process.
+- Still open from yesterday: the Cassandra reader in the service, similarity search, a shared Kafka loop for both materializers, a producer that reads a model and a test of the order of the three steps against real services.
+
+**What I Understood**
+
+- A finding is only as wide as the cap of its tool. The load generator held 128 requests on the wire, and the claim "no alert" held only there. Test the cap before writing a claim without it.
+- A silent alert is not evidence about a cause. Measure the signal itself before explaining why it is silent.
+- Run the baseline twice. The two runs with 40 connections differ by 6 percent, and that decided whether a pool of 200 mattered.
+- More connections past saturation do not give more throughput. 13 percent fewer requests per second came with 600 on the wire, and the median wait is the connections divided by the throughput.
+- One alert watches one kind of saturation. Failed entries, the duration of a lookup and the lateness of the loop each see a different part, so the three belong together.
+- Put a measurement into the tool and not into a pasted query. The lag is in the data of the drill now, with the source of every number in the repository.
+- Failures at healthy loads are a finding on their own. The rare timeouts are not a saturation effect only.
+- A guard that refuses to start a run on top of an old alert costs minutes and protects the numbers.
+
+**Takeaway**
+
+The embedding endpoint has a drill now. With Redis stopped every entry is a `backend_error` and the alert fires 146 s to 151 s after the stop. Under an overload with 8 numbers per vector the endpoint is saturated at about 5,000 req/s, but only the latency alert notices, and only when enough requests wait in front of the process. A larger Redis pool does not help, the event loop is late by 18 to 43 ms and stays below its limit, and entries fail at healthy loads too. What is not shown: the cause of those timeouts, the lag of the feature service at a high, healthy rate, and the CPU of Redis during an overload.
+
+---
+
 ## December 20, 2026
 
 **FeatureForge | Alert Rules, Two Drills, a Skip for Refused Records and the First Latency Measurement of the Embedding Endpoint**

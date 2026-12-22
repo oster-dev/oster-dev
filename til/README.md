@@ -7,6 +7,97 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 22, 2026
+
+**FeatureForge | The Wait for a Redis Connection, the Pauses of the Garbage Collector and a Library That Hangs**
+
+Five PRs merged on December 22 (#309 to #313). GitHub lists #308 under December 22 as well, but it belongs to yesterday's entry, because it was merged at night. Every CI run finished green in the end, 12 of 12 jobs. The first runs of #312 were red for two reasons that did not show on my laptop.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #313 | `c78b287` | 12/12 | test: a mutation check shows which rules of the observed pool the tests cover (ADR-016) |
+| #312 | `81ce967` | 12/12 | feat: Redis pool and GC pause metrics, freeze the startup heap (ADR-016) |
+| #311 | `5d4ecd3` | 12/12 | feat: measure the CPU cost of the event loop lag watcher (ADR-016) |
+| #310 | `729527d` | 12/12 | docs: timeout bursts are not tied to saturation in the wording of STATUS, runbook and benchmarks (ADR-016) |
+| #309 | `1caf203` | 12/12 | feat: the lag of the event loop by work per request, in the benchmark and in the docs (ADR-016) |
+
+**The Lag of the Feature Service by Rate (#309, #310)**
+
+- Yesterday's open point was the lag of the feature service at a high, healthy rate. #309 records the lag of the event loop in the serving benchmark and keeps a series of six runs from 1,000 to 5,000 req/s (`event-loop-lag-series-redis-4dc910e.json`).
+- At saturation the p99 of the lag is 7.5 to 8.1 ms, and no wake-up is later than 50 ms. So `FeatureServiceEventLoopLate` does not see a process that is saturated by many small requests. The alert description and the runbook say so now and point to the CPU and to the duration of the lookup.
+- Timeout bursts also occurred at 2,000 req/s, so the wording "at saturation" was wrong. #310 removes it from STATUS, the runbook and the benchmark document.
+- The README still lists the cause of the rare timeouts as open, and that stays true.
+
+**What the Watcher Costs (#311)**
+
+- The lag watcher sleeps for 20 ms and wakes up 50 times per second. `scripts/` has a script now that measures what one wake-up costs in CPU: 85 microseconds. At 50 wake-ups per second that is about 0.4 percent of one core (my calculation from the 85 microseconds).
+
+**The Pool, the Pauses and the Startup Heap (#312)**
+
+- The question behind it: do new connections or pauses of the garbage collector explain the rare timeout bursts? Neither was measured, so the service reports them now. The change has 13 files with 557 added and 49 removed lines.
+- `src/featureforge/observed_pool.py` is a `BlockingConnectionPool` that reports three times to an observer: the wait for a free connection (`acquired`), the opening of a connection (`connected`, with `ok` or `error`) and the time a request holds a connection (`held`). `ServiceMetrics` gives the features pool and the embeddings pool their own observer, and the metrics are `featureforge_redis_pool_acquire_seconds`, `_connect_seconds` (label `outcome`) and `_hold_seconds`, each with the label `pool`.
+- The wait for a connection has no limit (`timeout=None`), and the socket timeout of 50 ms covers the opening and the reading. That is why the wait is its own metric.
+- The service also reports the pauses of the garbage collector and freezes the objects of its start before it serves, so the startup heap stays out of the collections.
+- The hypothesis that new connections explain the bursts is not proven, and the metrics are there to test it. The documentation (`docs/observability.md`, 24 new lines) says what the pool and GC metrics showed in the overload drill.
+
+**A Library That Hangs | redis-py 4 and 5**
+
+- The first version measured the opening in `ensure_connection()`. That method exists only in redis-py 5, and the pool of redis-py 4 opens a connection without it. My laptop ran 5.3.1 and was green, while CI resolved a 4.x version and failed two tests on Python 3.12 and 3.13: `test_a_new_connection_is_timed_once_and_a_reused_one_is_not` and `test_a_failed_connect_is_an_error_and_is_not_held` (2 failed, 2,002 passed).
+- The fix measures in the `connect()` of the connection class, which every version has. Only the first `connect()` of an acquisition counts, and only if the connection was not connected. A reopening after stale data or a reconnect during a request is not counted again, and the flag `checked` is reset on release.
+- Then mypy failed in CI only: with redis-py 4.6 the type of `self.connection_class` cannot be determined (`has-type`). The pool reads the attribute from `vars(self)` now. A `type: ignore` would have been reported as unused with 5.3.1.
+- A loop over versions hung at redis-py 5.0.1. The pool holds the lock of its condition while it opens a connection, and a failed connection calls `release`, which wants the same lock. That is a deadlock inside redis-py (issue 3056). With `timeout=None` nothing ends it, and a Redis that fails to answer on connect would have frozen the pool of the service.
+- The test of a failed connect has a limit of 5 seconds now and is skipped on a redis-py that hangs. The dependency changed in two places in `pyproject.toml` from `redis>=4.2.2,<6` to `redis>=4.6.0,!=5.0.1,<6`. With 4.2.2, 21 tests passed and 2 failed, and I did not find out why, so the lower bound is the oldest version that I tested.
+- Checked with the fix: 4.6.0, 5.2.1 and 5.3.1. The subset of pool, embedding, API and metric tests had 23 passed with 4.6.0.
+
+**Do the Tests Notice a Broken Rule? (#313)**
+
+- `scripts/mutation_check_observed_pool.py` breaks one rule of `observed_pool.py` at a time, 14 mutations, runs the pool tests with a limit of 90 s and lists the mutations that survive. It restores the file at the end. It is a manual tool and not part of CI.
+- Before the new tests, 10 of 14 mutations were killed, with redis-py 4.6.0 and with 5.3.1. Four survived: the hold time was counted but never checked as a value, a connection closed between two requests was not timed again, a pool without an observer was not tested, and the cleanup of the acquire times was not tested.
+- Five new tests cover them: the value of the hold time, a reconnect during a request that counts once, a connection closed between two requests that is timed again, a pool without an observer and the cleanup of `_acquired_at`. Now 14 of 14 are killed with both versions. The change is 159 added lines (script 99, tests 60).
+- A mutation can survive with one version and die with the other. Dropping the check `not was_connected` is only noticed with redis-py 4, whose pool calls `connect()` on every acquisition. That is why the script runs with both versions.
+
+**Tests | What Was Shown**
+
+- Pool tests: `test_observed_pool.py` (143 lines, with a fake connection that can fail), `test_gc_metrics.py`, `test_gc_freeze.py` and 33 more lines in `test_benchmark_lag.py`. #313 added five tests to the pool file.
+- Ruff clean, and mypy: no issues in 93 source files.
+- CI: 12 of 12 jobs on all five PRs in the end. One Docker build of the Flink job manager failed once with HTTP 429 from Maven Central (six tries, 15 s apart). That was not my change, and the job was green again later.
+- Not shown: whether new connections or pauses of the collector explain the rare timeouts, the CPU cost of the observers per request, the other versions of redis-py 5.0.x (only 5.0.1 is known to hang), and redis-py 4.2.2 to 4.5.x.
+
+**What Went Wrong**
+
+- I measured in a method that only redis-py 5 calls. It was green on my laptop and red in CI, because my local version was newer than the one CI installed.
+- A loop over versions froze my terminal at 5.0.1 and left my virtual environment on that version until I installed 5.3.1 again by hand.
+- mypy passed locally and failed in CI, again because of the version of redis-py.
+- I looked for a branch, `docs/embedding-lag-by-work-per-request`, that had been renamed and squash-merged as #309 hours earlier. The reflog showed the rename. After a squash merge `git branch -d` says "not fully merged", and `git diff --stat main <branch>` with an empty output shows that nothing is lost.
+- I wrote a first mutation check in my head and let the tool write it. It found four rules without a test in code that I had called tested.
+- The Docker build failed on a rate limit of Maven Central. Waiting and a new run fixed it, and I changed nothing in the Dockerfile.
+
+**What I Deliberately Skipped**
+
+- The cause of the rare timeouts. The metrics come first, then a run that asks the question.
+- An A/B run of the threshold of generation 0 of the garbage collector.
+- The Redis latency monitor and a ping probe outside of the service.
+- A check of every version of redis-py 5.0.x for the deadlock. I excluded 5.0.1 because I saw it hang.
+- A cache or a mirror for the Maven download in the Docker build.
+- The mutation check in CI. It takes minutes with two versions and is a tool for a change of the pool.
+
+**What I Understood**
+
+- Test against the oldest and the newest dependency version that the project allows. CI and my laptop resolved different versions, and the bug sat between them.
+- Measure in the place that every version passes. `connect()` exists in redis-py 4 and 5, `ensure_connection()` only in 5.
+- A test that counts calls does not check values. Four of 14 mutations survived tests that looked complete.
+- A hang can be a bug in a library. A test that touches a lock needs a time limit and a clear skip message.
+- An unlimited wait (`timeout=None`) turns a library bug into a frozen service. The limit belongs to the design, not only to the test.
+- A hypothesis is not a finding. "New connections explain the bursts" is still a hypothesis until the new metrics say so.
+
+**Takeaway**
+
+The service reports the wait for a Redis connection, the opening of a connection and the hold time per pool, and the pauses of the garbage collector. The lag of the event loop of the feature service stays at a p99 of 7.5 to 8.1 ms up to saturation, below the 50 ms of its alert, and the alert texts say so. The pool works with redis-py 4.6 to 5.3 except 5.0.1, which deadlocks, and 14 of 14 mutations of the pool code are noticed by the tests. What is not shown: the cause of the rare timeouts, the CPU cost of the observers, and the effect of the threshold of the collector.
+
+---
+
 ## December 21, 2026
 
 **FeatureForge | A Drill for the Embedding Endpoint, a Finding That Reversed Itself and the Lag of the Event Loop**

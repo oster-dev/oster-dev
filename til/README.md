@@ -17,7 +17,7 @@ One PR merged on December 23 (#314). The PR adds two analysis scripts and a doc 
 
 | PR | Commit | CI | Message |
 |---|---|---|---|
-| #314 | squash on main | green | Add Redis ping probe and burst analysis; document timeout burst findings |
+| #314 | e8f555a | green | Add Redis ping probe and burst analysis; document timeout burst findings |
 
 **The Question and the Method**
 

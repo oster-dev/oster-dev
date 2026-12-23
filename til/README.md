@@ -7,6 +7,87 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 23, 2026
+
+**FeatureForge | Three Drills, a Ping Probe and a Mac That Ran Out of Cores**
+
+One PR merged on December 23 (#314). The PR adds two analysis scripts and a doc addendum next to the ping probe; no production code changed.
+
+**Commit Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #314 | squash on main | green | Add Redis ping probe and burst analysis; document timeout burst findings |
+
+**The Question and the Method**
+
+- Open since yesterday: the rare timeout bursts that remain after `gc.freeze`. Do they come from the service (GC, event loop), from Redis, or from the machine?
+- Three overload drills in a row (dim 8, 6,000 req/s, 20,000 entities, 512 connections, Redis pool 40, 720 s of load, 480 s pause). Next to them ran `scripts/redis_ping_probe.py`, a second process that sends PING every 5 ms and logs slow answers, and the Redis latency monitor, which I set to 10 ms at runtime.
+- `scripts/burst_coincidence.py` lays the bursts (rises of `backend_error`) over the probe data. The drill writes relative time and the probe writes Unix time, so the anchor is `generated_at` minus the last sample, accurate to about 1 s. The windows are widened by 3 s.
+- `scripts/stall_vs_burst.py` counts slow probe answers under load and without load and checks which of them are a burst.
+
+**What the Three Drills Showed**
+
+| Run | Bursts | Failed entries | Slowest probe second | LatencyHigh firing |
+|---|---|---|---|---|
+| 1 | 5 | 690 (about 138 requests) | 104.5 ms | 318.9 s |
+| 2 | 1 | 175 (about 35 requests) | 46.0 ms | 334.5 s |
+| 3 | 1 | 685 (about 137 requests) | 179.1 ms | 319.4 s |
+
+- The requests are my calculation: about 5 entries per request (22.2 million entries over about 6,000 req/s for 740 s).
+- Not the service: the p99 of the event-loop lag was 9.0, 9.3 and 9.2 ms, and 0.00 % of the wake-ups were later than 50 ms. `FeatureServiceEventLoopLate` and `EmbeddingServiceBackendErrors` never fired.
+- Not Redis itself: the latency monitor (10 ms) recorded no event in about one hour, and `latest_fork_usec` was 2108.
+- The three biggest bursts (80, 40 and 137 requests) sit at probe answers of 98 ms, 105 ms and 179 ms. The burst of run 2 (35 requests) sits at 46 ms. Two independent probes saw the same stall of 179 ms at 09:42:00 UTC.
+- A pattern that fits three of five bursts within 5 %: failed requests = pool size (40) x stall / 50 ms timeout. I found it after the fact and the sample is small.
+- The freeze is not a cure: five drills with the freeze had 0, 1, 5, 1 and 1 bursts. That is too few to measure its effect.
+
+**A Quiet Mac and a Burning Mac**
+
+- Quiet: from 11:43:31 to 13:30:24 UTC (107 minutes, nothing running at the machine) the probe saw no second with an answer of 25 ms or more.
+- Burn test: 14 `yes` processes on 14 cores for 8 minutes (the Docker VM also has 14 CPUs). From 16:30:21 to 16:38:21 UTC nearly every second had a slow answer, 48 to 173 ms. Before and after there was one slow second (31 ms). The pings of the probe fell from about 200 to about 50 per second (my estimate).
+- Inside the VM, `redis-cli --intrinsic-latency` records rose from 8.3 ms to 185 ms within 71 s of the start of the burn. That is the size of the stall of run 3.
+- So a Mac with no free cores stalls the VM for 50 to 185 ms, and the service sees that as timeouts. The burn test is far heavier than the drill (load generator default `--workers 4`). It shows the mechanism, not that it explains every burst: two of seven bursts (3 and 10 requests) had no probe stall of 25 ms or more.
+
+**Tools and Tests**
+
+- PR #314: 3 files, 252 added lines (the two scripts and the addendum to ADR-016). `redis_ping_probe.py` was already on the branch.
+- Ruff clean, mypy: no issues in 3 source files (93 files with the probe earlier).
+- The analysis scripts have no tests. They are manual tools that ran on the data of this day.
+- Not shown: the CPU use of the drill itself, whether the drill's own bursts come from the same mechanism, and the effect of the freeze.
+
+**What Went Wrong**
+
+- I read the `probe_late` rows of my probe as an independent sign of host stalls. The probe is sequential, so a slow answer makes the next tick late. I found it by walking through the loop and took the claim back.
+- I said stalls also occur on an idle Mac, about 3 per hour. Those "idle" periods were not quiet. The really quiet 107 minutes had none.
+- The first in-VM client measured one PING every 10 ms and slept in between, so it could not see a frozen VM. The intrinsic-latency mode replaced it.
+- A `tr` in the pipe buffered the output, and every line got the time of the end of the test. I lost the time of the one stall of 114.9 ms inside the VM, after 98 minutes of waiting.
+- Two pasted blocks failed in zsh: a placeholder in `<...>` parsed as a redirect, and `$!` triggered history expansion. Nothing ran either time.
+- The Redis image has no `stdbuf`, so the first idea for unbuffered output did not work.
+  
+**What I Deliberately Skipped**
+
+- A drill with `--workers 2` while logging `top`, to see how much room the drill leaves.
+- A probe v2 with its own wake-up watcher, independent of the answers.
+- Measuring the CPU use of the drill.
+- A load generator on another host.
+- The A/B of the threshold of generation 0 of the garbage collector, from yesterday.
+
+**What I Understood**
+
+- A stall detector needs a request in flight or a measure of the sleep overshoot. A client that pings 100 times per second for 0.1 ms each sees about 1 % of the time.
+- Late wake-ups of a sequential loop follow slow answers; the wake-up needs its own task to count as evidence.
+- A control comes first. "Idle" is only idle if nothing else runs, and the quiet 107 minutes changed the result.
+- A load generator on the same machine measures the machine, too. Keep cores free.
+- A mechanism shown at extreme load does not prove the rare events at moderate load.
+- Every stage of a pipe can buffer. If time stamps matter, leave out stages like `tr` or force line buffering.
+- Tie the clocks of two tools by one anchor and state its error: here `generated_at` minus the last sample, about 1 s.
+
+**Takeaway**
+
+The rare timeout bursts do not come from the event loop of the service and not from Redis's own work. The largest ones sit at the same moments as stalls on the path to Redis, and a Mac with all cores busy produces stalls of the same size. A quiet Mac produced none in 107 minutes. What is not shown: that the drill's own bursts come from this mechanism, the CPU use of the drill, and the effect of the freeze.
+
+---
+
 ## December 22, 2026
 
 **FeatureForge | The Wait for a Redis Connection, the Pauses of the Garbage Collector and a Library That Hangs**

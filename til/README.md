@@ -7,6 +7,91 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 24, 2026
+
+**FeatureForge | The CPU of the Overload Drill, a Reworded ADR and Documents That Match Main Again**
+
+Two PRs merged on December 24 (#317 and #318). Both have green CI. #317 is a measurement written into ADR-016, #318 aligns 13 documents with `main` and extends the count test. No production code changed.
+
+**Life | Mallorca Over Christmas**
+
+- Since December 23 I am on Mallorca. My cousin and I booked a spontaneous Christmas trip.
+- Until the return flight to Cologne on December 28 I do not run at full speed like at home. I enjoy the time and work in small, local steps. The Wi-Fi of the accommodation does not work, so results travel by phone hotspot.
+- Once I am back, it is full throttle again.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #317 | `5cb9a6f` | green (12/12) | docs: measured CPU use of the overload drill (4.2 of 14 cores), reword the ADR-016 addendum |
+| #318 | `c9891e7` | green | docs: align the documents with main and check CI job and module counts |
+
+**The Question and the Method**
+
+- Open since yesterday: the burn test showed that a Mac with no free cores stalls the Docker VM for 50 to 185 ms. Does the overload drill itself come close to that?
+- One shortened drill on a clean `main`, on mains power: 300 s of load, otherwise the same settings as before (dim 8, 6,000 req/s, 512 connections, Redis pool 40). `caffeinate` kept the Mac awake.
+- `top -l 200 -s 5` logged the idle share of the CPU every 5 s. A second `top` took a snapshot of the 12 busiest processes after 120 s. The ping probe ran for 660 s next to it.
+- The samples inside the load window come from one clock anchor again: `top-start.txt` (Unix time) against `generated_at` minus the last sample of the drill, accurate to about 1 s. Busy cores = 14 x (100 - idle) / 100.
+- `scripts/stall_vs_burst.py` counted the slow probe answers under load and without load.
+
+**What the Drill Showed**
+
+| Measure | Value |
+|---|---|
+| Samples in the load window | 76 (5 s each) |
+| Idle CPU, mean / lowest / 10th percentile | 70.2 % / 61.6 % / 69.2 % |
+| Busy cores of 14, mean / highest | 4.2 / 5.4 |
+| Pings of the probe | 131,370 |
+| Slowest probe answer | 28.6 ms |
+| Answers of 25 ms or more under load / without load | 1 / 0 |
+| Answers of 50 ms or more | 0 |
+| Bursts in the range of the probe | 0 |
+
+- Snapshot of the busiest processes: the service about 85 % of one core, four load workers about 8 % each, the Docker VM (`com.apple.Virtualization`) 74 %, `com.docker.backend` 51 %, `kernel_task` 22 % and an unrelated macOS `BTLEServer` at 97 %.
+- The 10 performance cores were never used up. The drill leaves most of the machine idle, unlike the burn test.
+- Zero bursts says little. Earlier runs had 7 bursts in 2,768 s of load, about one per 400 s. In 402 s about one was expected, and zero has a chance of about 37 % (e^-1).
+
+**Tools and Tests**
+
+- #317: 1 file (the ADR-016 addendum), 5 lines added and 4 removed. It adds the measurement, says what the burn test shows and what it does not, and lists the open candidates and follow-ups.
+- #318: 13 files, 168 insertions and 78 deletions: README, STATUS, ARCHITECTURE, CONTRIBUTING, DESIGN, the blueprint, observability, the demo guide, the streaming provenance, the AWS profile, the CHANGELOG and `hero.svg`.
+- The documents said six or eight CI jobs instead of nine, 35 Flink test modules instead of 38 and seven recovery drills instead of ten. They also listed finished work as missing (the 48 h soak, the Slack channel, snapshot expiry, composite keys on the Redis path).
+- `tests/unit/test_docs_counts.py` now reads the jobs in `ci.yml` and the modules in `run_flink_integration.sh`, and it checks DESIGN, the demo guide and the drill graphic. Against the old documents it fails in 7 cases, and four mutations each make it fail.
+- Locally: 82 documentation and repository tests passed, `ruff check .` and `ruff format --check .` were clean, and relative links, anchors and Mermaid diagrams resolved. The Docker integration tests ran in CI, not on my machine.
+- Not covered by a test: the five test counts in `docs/demo.md` come from test collection, not from a full run.
+
+**What Went Wrong**
+
+- My ADR-016 addendum from yesterday said the remaining bursts are "environmental, CPU contention". Today's measurement does not support that, so the sentence overstated the evidence. #317 corrects it.
+- `git branch -D` failed with "used by worktree" because I was still on that branch. I had to switch to `main` first.
+- `git push origin --delete` failed with `remote ref does not exist`. GitHub had already deleted the branch at the merge, so the error was harmless.
+- The nightly run was red once more: the Flink Kafka-to-Redis shard 2 broke in the step "Start streaming stack" and was fine after a rerun. My reading is that the fault sits at the interface the step accesses, probably an image pull. I did not read the log, so the cause is not proven.
+- An unrelated `BTLEServer` took a whole core during the drill. I do not know whether it ran during the earlier drills as well.
+
+**What I Deliberately Skipped**
+
+- An A/B of the drill with Redis running natively on the host, without the port forward. Bursts are rare, so it needs several runs per variant.
+- A full 720 s drill with `top`.
+- `redis-cli --intrinsic-latency` in the VM during a full drill, and a probe v2 with its own wake-up watcher.
+- The A/B of the generation 0 threshold of the garbage collector.
+- Merging the eight Dependabot updates. I deleted their branches on purpose, which closed the PRs. They will come back.
+
+**What I Understood**
+
+- Free cores do not help a single-threaded path. Total idle was 70 %, but the service used 85 % of one core and the Docker proxy half a core. Read the CPU per process, not only in total.
+- A mean over 5 s cannot see a stall of 100 ms. Averages hide short saturation.
+- Compute the expected count before reading a zero from a rare event. One burst per 400 s over 402 s makes zero a likely result, so the run does not tell the two cases apart.
+- A claim in an ADR is only as strong as its evidence. When new data weakens it, reword it in a new PR and say what it still shows.
+- A number in a document is only trustworthy if a test reads it. A count test that fails on the old documents (7 cases) proves the test works.
+- A squash merge creates a new commit, so `git branch -d` calls the branch "not merged". Check `git diff --stat main <branch>`. If it is empty, `-D` is safe. An old branch can show the diff in the opposite direction, because it lacks the newer commit.
+- A step that disappears on a rerun points away from the code. It does not tell me the cause.
+
+**Takeaway**
+
+The overload drill uses 4.2 of 14 cores on average (5.4 at most), so core exhaustion is not shown as the cause of its bursts, even though the burn test proves that exhausted cores cause stalls of that size. Open candidates: the Docker VM, the port forward to Redis and host scheduling. What is not shown: where the drill's own bursts come from, whether a longer run stays free of them, and the effect of the freeze. FeatureForge embeddings are still "in progress" in STATUS.md (a Cassandra reader in the service and similarity search are not built).
+
+---
+
 ## December 23, 2026
 
 **FeatureForge | Three Drills, a Ping Probe and a Mac That Ran Out of Cores**

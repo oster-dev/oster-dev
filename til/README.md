@@ -23,7 +23,7 @@ Two PRs merged on December 24 (#317 and #318). Both have green CI. #317 is a mea
 
 | PR | Commit | CI | Message |
 |---|---|---|---|
-| #317 | `5cb9a6f` | green (12/12) | docs: measured CPU use of the overload drill (4.2 of 14 cores), reword the ADR-016 addendum |
+| #317 | `5cb9a6f` | green | docs: measured CPU use of the overload drill (4.2 of 14 cores), reword the ADR-016 addendum |
 | #318 | `c9891e7` | green | docs: align the documents with main and check CI job and module counts |
 
 **The Question and the Method**

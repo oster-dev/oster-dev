@@ -7,6 +7,125 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 25, 2026
+
+**FeatureForge | The Query Plan of the History Join, a Benchmark Generator Bug and a Join That No Longer Pairs Every Version**
+
+Four PRs merged on December 25 (#319 to #322). All have green CI. #319 is a fix, #320 and #321 are benchmark tooling and documentation, and #322 changes the Spark history join. The starting point was one open line in the benchmark doc: why does the join time hardly grow with the versions per entity?
+
+**Life | Christmas on Mallorca**
+
+- Christmas Day on Mallorca, return flight to Cologne on December 28.
+- I worked at the laptop in the morning and in the evening, one topic at a time, and ended every step with a merge and a clean `main`.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #319 | `d481745` | green | fix: the streaming wrappers read their spec from FEATUREFORGE_SPECS_DIR when it is set |
+| #320 | `da4d0fd` | green | docs: query plan of the history join and corrected benchmark observation times |
+| #321 | `294f6fe` | green | docs: README, STATUS and CHANGELOG state the query plan of the history join and the corrected benchmark |
+| #322 | `3b8c98d` | green | feat: the history join sorts versions and observations together instead of pairing them |
+
+**The Question and the Method**
+
+- Open since the benchmark report: the Spark history join took 11.0 s, 10.2 s and 14.1 s at 50 million versions with 20, 200 and 1000 versions per entity. Why is the time almost flat, and does Spark 3.5 limit the ranking early? The doc said the plan was not inspected.
+- I added `--explain` (prints the physical plan and exits) and `--conf KEY=VALUE` to `scripts/benchmark_history_join.py`. The same data and the same query can now be planned, and timed with one Spark rule switched off.
+- I read the plan at 20 and at 1000 versions per entity. Then I switched off `InferWindowGroupLimit`, the Spark 3.5 rule that turns `row_number() = 1` into a limit per group, and timed both variants.
+- A throwaway script that imports the benchmark functions counted the rows that the join builds before the ranking.
+- For the new formulation: `exceptAll` in both directions against the earlier join, then timings at 50 million versions.
+- Machine as in the doc: 14 cores, 24 GB, Spark 3.5.9 `local[*]`, driver memory 12 GB.
+
+**What the Plan and the Counts Showed**
+
+- The plan is a `SortMergeJoin LeftOuter` on the entity key, then a `Sort`, a `WindowGroupLimit` and a `Window`. It is the same at 20 and at 1000 versions per entity.
+- The `WindowGroupLimit` exists, but it sits behind the join and the sort. It saves work in the window only.
+- The first A/B (2,000,000 versions, 100,000 observations) showed no difference: 2.3 to 2.5 s in every run. It had no power, because fixed costs dominated.
+- The row count did not match the doc. The join pairs an observation with every earlier version, so I expected about 10 and about 500 rows per observation at 20 and 1000 versions. I measured 1.0 and 8.4.
+- The cause was the generator. `write_observations` used `(id * 104729) % span`, which does not wrap before `id * 104729` exceeds the span. At 100,000 observations the times covered 2.9 of 168 hours, at 1,000,000 observations about 29 hours.
+
+| Measure (2,000,000 versions, 100,000 observations) | Before the fix | After the fix |
+|---|---|---|
+| Observation times, hours after the start (min / mean / max) | 0.0 / 1.45 / 2.91 | 0.0 / 84.0 / 168.0 |
+| Join rows at 20 versions per entity | 100,000 | 1,048,408 |
+| Join rows at 1000 versions per entity | 839,076 | 49,966,400 |
+
+- The fix scales the modulo over a prime (`% 1000003 * span div 1000003`). The backfill benchmark uses the same function, so I measured it again too.
+
+The earlier join at 50 million versions, 1,000,000 observations, seconds:
+
+| Versions per entity | Generator bug | Fixed generator | Fixed, without `WindowGroupLimit` |
+|---:|---:|---:|---:|
+| 20 | 11.0 | 10.1 | not measured |
+| 200 | 10.2 | 12.6 | 14.2 |
+| 1000 | 14.1 | 36.5 | 51.2 |
+
+- The flat curve was an artifact. With the fixed generator the time grows with the versions per entity, because the join output grows.
+- Without the rule the run takes 13 % longer at 200 versions and 40 % longer at 1000. The rule saves about 29 % at 1000 versions, but only in the window.
+- Backfill at 50 million events: 21.8 s (was 23.8 s). The scaling of the join at 20 versions barely changed.
+
+**What the Sorted Join Changed**
+
+- New formulation of `published_as_of_frame`: union the versions and the distinct observations, one `Exchange` by the entity key, one `Sort` on the reversed ranking order of `published_as_of`, then a running `last(..., ignorenulls)` over the window. A version at the observation time sorts before the observation. The plan has no join any more.
+- The reversed order needed care: a missing component counts as behind every value, so `up` components sort with nulls first and `down` components sort descending with nulls first.
+- Result against the earlier join: no row in only one of the two results, for 50,000 observations at 20, 200 and 1000 versions per entity.
+
+At 50,000,000 versions and 1,000,000 observations, seconds:
+
+| Versions per entity | Earlier join | Sorted join |
+|---:|---|---|
+| 20 | 10.1, 7.9, 7.3 | 13.5, 11.9, 9.3 |
+| 200 | 12.6 | 9.8 |
+| 1000 | 36.5 | 9.6 |
+| 5000 | not measured | 14.0 |
+
+- At 1000 versions the join is 3.8 times faster. The time is flat from 200 to 1000 versions.
+- At 20 versions the sorted join is slower. In two paired runs (alternated with `git stash`) it took 11.9 s against 7.9 s and 9.3 s against 7.3 s, so 51 % and 27 % longer. The cause is likely the sort on the whole ranking order instead of the entity only, but I did not isolate it.
+- Input scaling at 20 versions with the sorted join: 3.0 s, 3.5 s and 4.0 s at 1M, 5M and 10M versions, about the same as before.
+
+**Tools and Tests**
+
+- #319: the spec path fix, one commit.
+- #320: 2 files, 66 insertions and 12 deletions. `--explain`, `--conf`, the generator fix, a new section "Query plan of the join", all tables measured again, and the open question in Limits answered.
+- #321: 3 files, 10 insertions and 4 deletions. README, STATUS and CHANGELOG no longer say the plan was not examined. "Known limits at 1.0.0" in the README stays, because it describes the release. `docs/releases/v1.0.0.md` stays unchanged, and the CHANGELOG says its numbers come from the earlier generator.
+- #322: 4 files, 91 insertions and 51 deletions. `published_spark.py` changed by 55 lines, plus the doc, STATUS (the row "pairs every observation with every earlier version" became "sorts every version of the history") and CHANGELOG.
+- Locally: 23 Spark integration tests passed (`test_published_spark.py`, `_min_max.py`, `_last_k.py`), 78 documentation tests passed, `ruff check .` and `ruff format --check .` were clean on 453 files, and mypy was clean on the changed file.
+- Not covered by a test in the repo: the equality of the two joins on benchmark data with many versions per entity. It ran as a throwaway script that I deleted afterwards. Also not covered: a hot entity.
+
+**What Went Wrong**
+
+- The doc stated "about 10, 100 and 500" pairs per observation and I had never counted them. The measured numbers were far lower, and the "open question" in STATUS rested on a curve that came from the generator.
+- The first rule A/B ran before the generator fix and in 2.4 s runs. It could not show anything, and I only saw that after the row count.
+- I guessed the test file `tests/unit/test_published_spark.py`. The Spark tests are in `tests/integration`.
+- The sorted join loses at few versions per entity. The first unpaired comparison (13.5 s against 10.1 s) could have been noise, so I ran paired alternating runs. The earlier join itself varied from 7.3 to 10.1 s, which shows how large the spread is.
+- README and STATUS still said "not examined" after #320. I found it only by looking at the repository page and grepping for the old statement.
+
+**What I Deliberately Skipped**
+
+- A narrower sort key for the case with few versions per entity, and isolating where its extra time goes.
+- Skewed keys: one hot entity goes through one partition of the sort, and I did not measure it.
+- More than one run per configuration at 50 million versions, except 20 versions per entity (three runs per join).
+- The query plan of the backfill and the CLI `backfill-spec` at scale.
+- A cluster, and the Iceberg scan and catalog, which the benchmark does not measure.
+- Rewriting the numbers of the v1.0.0 release notes.
+- The scope of the embeddings, still open from yesterday.
+
+**What I Understood**
+
+- A flat curve needs an explanation before a hypothesis. Count the intermediate rows first: my expectation was off by a factor of 50 to 60.
+- The generator is part of the measurement. Check the minimum, mean and maximum of its inputs before trusting a benchmark, and note that `(id * K) % span` never wraps for small `id`.
+- An A/B needs a run in which the effect is larger than the fixed costs. A 2.4 s run cannot show a 0.1 s effect.
+- A plan shows the shape, not the cost. `WindowGroupLimit` was in the plan from the first look and still saved only 29 % because it sat behind the expensive part.
+- Compare the old and the new result with `exceptAll` in both directions before comparing timings.
+- Measure the case where the new design loses. Alternating runs in one session reduce drift, but the spread stays visible.
+- After a correction, grep the repository for the old statement and the old numbers.
+
+**Takeaway**
+
+At 50 million versions and 1000 versions per entity the history join takes 9.6 s instead of 36.5 s, 3.8 times faster, and its time no longer grows with the versions per entity. The result is the same as the earlier join on the benchmark data. At 20 versions it is slower (27 to 51 % in two paired runs). What is not shown: skewed keys, a cluster, the plan of the backfill and why the sort costs more at few versions.
+
+---
+
 ## December 24, 2026
 
 **FeatureForge | The CPU of the Overload Drill, a Reworded ADR and Documents That Match Main Again**

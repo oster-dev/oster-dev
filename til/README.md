@@ -7,6 +7,109 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 26, 2026
+
+**FeatureForge | One Hot Entity, the Number of Observations and a Prefilter That Was Not Adopted**
+
+One PR merged on December 26 (#323). CI is green. It changes the benchmark script and the documents only. No production code changed, the history join stays as merged in #322. The starting point was two open lines from yesterday: skewed keys were not measured, and the sorted join was slower than the earlier one at 20 versions per entity.
+
+**Life | Mallorca, Saturday**
+
+- Still on Mallorca, return flight to Cologne on December 28.
+- The measurements ran in the morning, the PR was merged in the evening. 
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #323 | `2594c3d` | green | docs: the history join benchmark measures skewed keys and the number of observations, and records a prefilter that was not adopted |
+
+**The Question and the Method**
+
+- Does the sorted join survive one hot entity, where all rows of the entity go through one partition of the sort? And where does the extra cost at few versions per entity come from?
+- Throwaway scripts in `/tmp` loaded the file `published_spark.py` of the earlier formulation (`git show 294f6fe:...`) next to the current one and ran both on the same data, alternately. Equality was checked with `exceptAll` in both directions.
+- Skew: after the read, a share of the versions (hash of `update_id`) and of the observations (hash of the key and `observation_time`) is relabelled to one entity. The hash makes a run repeatable.
+- Number of observations: 20,000,000 versions with 20 per entity, the history generated once, 100,000 to 5,000,000 observations.
+- Prefilter: a copy of the function with a left semi join of the versions with the distinct entity keys of the observations, made by `sed`, without a change in the repository.
+
+**What the Measurements Showed**
+
+One hot entity, seconds (the 0 percent row of the small run is the first run of a session and includes the start of Spark):
+
+| Share on one entity | 2M versions, sorted | 2M versions, earlier | 20M versions, sorted | 20M versions, earlier |
+|---:|---:|---:|---:|---|
+| 0 | 3.2 | 1.79 | 5.93, 6.72 | 3.80, 3.95 |
+| 1 | 1.54 | 4.25 | 7.56 | not run |
+| 3 | 1.45 | 45.68 | - | - |
+| 10 | 1.57 | not run | 7.23 | not run |
+| 50 | 1.87 | not run | 11.35 | not run |
+
+- At 50 percent the hot entity has 10,000,000 versions and 500,000 observations in one task, and the run takes 11.35 s. The earlier join would build about 2.5 trillion pairs for it, so it was not run.
+- The results of both formulations were identical at 0, 1 and 3 percent in the small run and at 0 percent at 20,000,000 versions.
+
+The number of observations, 20,000,000 versions, 20 per entity, seconds:
+
+| Observations | Sorted join | Earlier join |
+|---:|---|---|
+| 100,000 | 5.59, 5.86 | 3.44, 3.70 |
+| 1,000,000 | 6.93, 5.55, 4.78, 4.31 | 4.67, 4.34, 3.45, 3.75 |
+| 5,000,000 | 6.19, 6.53 | 9.40, 7.65 |
+
+- The earlier join grows with the observations (about 10.5 join rows per observation). The sorted join stays near the same time, with an extra cost of about 2 s at this size that does not depend on the observations.
+- At 100,000 observations the sorted join is 58 to 62 percent slower, at 5,000,000 it is 15 to 34 percent faster. At 1,000,000 the difference is inside the spread. The crossover lies between 1,000,000 and 5,000,000. The 2 to 3 million are interpolated, not measured.
+
+The prefilter, two runs each, seconds:
+
+| Observations | Sorted join | With the prefilter |
+|---:|---|---|
+| 100,000 (10 percent of the entities) | 6.27, 3.98 | 2.86, 2.58 |
+| 1,000,000 | 5.50, 7.22 | 6.98, 7.23 |
+| 5,000,000 | 9.17, 8.42 | 11.30, 9.59 |
+
+- It helps when the observations touch few entities and costs up to 23 percent when they cover most of them. I do not know which case is common, so it stays out of the code and in the document.
+
+**Tools and Tests**
+
+- #323: 4 files, 103 insertions and 12 deletions. `scripts/benchmark_history_join.py` has `--hot-share PERCENT` (join only, validated between 0 and 100), and the JSON record has a `hot_share` field. `docs/benchmarks-history-join.md` has the section "Observations, skew and a prefilter" and new Limits. `STATUS.md` has two changed rows, `CHANGELOG.md` one bullet.
+- Locally: `ruff check .` and `ruff format --check .` clean on 453 files, `mypy` clean on 94 source files, 173 unit tests selected by docs, status, changelog and benchmark passed. A run with `--hot-share 50` (200,000 versions, 10,000 observations) returned `result_rows` 10,000, one row per observation.
+- Not covered by a test: `--hot-share` itself (only the manual smoke run) and the equality of the two formulations under skew. The equality check ran as throwaway scripts that I deleted.
+
+**What Went Wrong**
+
+- I expected the extra cost from one `last(..., ignorenulls)` per column. The code already packs all columns into one struct, so that was not the cause. The window still computes `_latest` for every version row and the filter on `_kind` drops them afterwards.
+- The first row of the small run (3.2 s against 1.79 s) was the start of Spark, not a slower join. I repeated the 0 percent run at 20,000,000 versions to see it.
+- The same code varied by up to 40 percent between two sessions (the sorted join at 5,000,000 observations took 6.2 to 6.5 s and then 8.4 to 9.2 s). My crossover rests on one session, so only numbers from one run count.
+- The patch script stopped at the first `STATUS.md` anchor because pasted text had joined words ("notmeasured"). The script keeps all edits in memory and writes at the end, so no file was half patched.
+- `mypy scripts/benchmark_history_join.py` gave six errors. `scripts/` is outside `files = ["src"]` in `pyproject.toml`, and the project's own `mypy` run is clean.
+- The first smoke run of `--hot-share` printed nothing, because the option did not exist yet and I had sent stderr to `/dev/null`.
+- The JSON record had no `hot_share` field until the last step, so a saved run would not have shown that it was skewed.
+
+**What I Deliberately Skipped**
+
+- Taking the extra cost at few observations apart (the struct for every row, the width of the sort key) with a timing per stage. The prefilter shows that it grows with the versions, nothing more.
+- The query plan of the backfill.
+- The memory of the hot partition and its behaviour on a cluster, including a spill.
+- The earlier join with a hot entity at 20,000,000 versions (too many pairs).
+- More than one or two runs per cell.
+- A choice between the two formulations at run time by the share of covered entities.
+- The decision on the scope of the embeddings.
+
+**What I Understood**
+
+- The earlier join pays by the number of pairs, the sorted join by the number of versions. They meet where the pairs are about as many as the versions.
+- A bounded worst case is better than a best case without a bound. The sorted join is at most about 60 percent slower in my runs, the earlier one took 45.68 s against 1.45 s at 3 percent on one entity.
+- Compare only numbers from one session. The same code varied by 40 percent between sessions, and the first run includes the start of Spark.
+- A filter pays only when it removes something. The prefilter saved 35 to 54 percent when the observations touched 10 percent of the entities and cost up to 23 percent when they touched all.
+- A measurement belongs in the repository, not in `/tmp`: the option `--hot-share` and a record that names it make it repeatable.
+- A patch with exact anchors that writes only at the end cannot leave half an edit. A joined word in a pasted terminal line is an artifact of the paste, not of the file.
+- My own hypothesis about the cause was wrong, and reading the code (one struct, a filter after the window) showed it before any run.
+
+**Takeaway**
+
+With one entity holding half of 20,000,000 versions, the sorted join takes 11.35 s (about 6.7 s without), and the earlier join already needs 45.68 s at 3 percent in the small run. At 20 versions per entity the sorted join pays about 2 s extra at 20,000,000 versions, is slower with few observations and faster from a few million. What is not shown: the cause of the extra cost, the memory of the hot partition, a cluster and the plan of the backfill.
+
+---
+
 ## December 25, 2026
 
 **FeatureForge | The Query Plan of the History Join, a Benchmark Generator Bug and a Join That No Longer Pairs Every Version**

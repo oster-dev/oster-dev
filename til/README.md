@@ -7,6 +7,121 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 27, 2026
+
+**FeatureForge | The Tie at the Edge of k, Concurrent Searches Against the Lookup and What Makes the Search Operational**
+
+Four PRs of the exact embedding search merged on December 27 (#325 to #328). CI is green. #327 changes the index. #328 changes the benchmark scripts and the documents only, no production code. The starting point was two open lines from the measurements: identical vectors made the search slow at the edge of k, and nobody had measured what a running search does to the lookup next to it.
+
+**Life | Mallorca, Sunday**
+
+- Still on Mallorca, return flight to Cologne on December 28.
+- The fix was merged first, the concurrency run took the late afternoon, and the PR was merged right after. 
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #325 | `e824bf9` | green | feat: the service serves an exact similarity search over the vectors of an embedding |
+| #326 | `a92f07a` | green | feat: a benchmark of the exact similarity search, its results and ADR-032 |
+| #327 | `e651e68` | green | fix: the exact search no longer sorts every vector of a tie at the edge of k |
+| #328 | `8c2db77` | green | feat: concurrent searches are measured against the embedding lookup |
+
+**The Question and the Method**
+
+- Does the exact search survive vectors with the same score at the k-th place, where it sorted every tied vector? And does a running search slow the lookup of the same service?
+- Tie: the index keeps a rank table of the entity values, so a tie is decided by entity without sorting all tied hits. Measured with identical vectors (128 numbers, 200 queries) from 10,000 to 4,000,000 vectors.
+- Concurrency: one service process with `--embeddings-index`, 1,000,000 users with different vectors of 8 numbers in Redis database 6, lookups of 5 users at 1,000 req/s from the load generator of the serving benchmark, and 0, 1, 4 or 16 search clients at the same time. A search client sends its next search when the last one is answered.
+- Each scenario ran 3 times for 30 s, interleaved, after a warm-up. Two extra scenarios with 10 lookups per second show the searches alone.
+- The scenario list, the seed and the start of the service are in `scripts/benchmark_embedding_search_concurrency.py`, so the run can be repeated.
+
+**What the Measurements Showed**
+
+Identical vectors, p50 and p99 in milliseconds after the fix:
+
+| Vectors | p50 | p99 |
+|---:|---:|---:|
+| 10,000 | 0.088 | 0.102 |
+| 100,000 | 0.759 | 0.908 |
+| 1,000,000 | 6.617 | 7.040 |
+| 4,000,000 | 25.764 | 29.474 |
+
+- At 1,000,000 vectors the same case took about 135 ms before the fix.
+- Building the rank table with vectors in random order takes 0.64 s for 1,000,000 and 3.10 s for 4,000,000 vectors (8 numbers). The index memory is now `4 × dimension + 8` bytes per vector.
+- With random vectors the p99 stays under 50 ms up to 4,000,000 vectors. Above it, 6,000,000 × 128 took 62.1 ms and 8,000,000 × 8 took 70.5 ms.
+
+Lookups at 1,000 req/s while searches run, median of 3 runs, milliseconds:
+
+| Search clients | Searches per s | Lookup p50 | Lookup p99 (range) | p99.9 | Max | Event loop lag p99 | Cores of the service |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | - | 1.60 | 5.29 (4.78 to 6.14) | 14.65 | 19.95 | 1.09 | 0.45 |
+| 1 | 139 | 1.11 | 3.36 (3.35 to 6.76) | 12.10 | 16.15 | 0.50 | 1.29 |
+| 4 | 443 | 1.33 | 4.53 (4.17 to 6.60) | 12.17 | 16.51 | 0.50 | 4.46 |
+| 16 | 898 | 5.00 | 13.47 (12.59 to 14.12) | 20.73 | 33.38 | 4.39 | 10.44 |
+
+- Up to 4 searches at the same time do not change the lookup p99 measurably, the ranges overlap with the run without searches.
+- 16 searches use 10.4 of 14 cores. The lookup p50 rises from 1.60 to 5.00 ms and the p99 from 5.29 to 13.47 ms, still under 25 ms, and no request failed.
+- The share of event loop lag over 50 ms is zero in all 18 runs. The search runs in the thread pool, and the lookup slows only when the searches use most of the cores.
+
+The searches themselves, milliseconds:
+
+| Search clients | Lookups per s | Searches per s | Search p50 | Search p99 |
+|---:|---:|---:|---:|---:|
+| 1 | 10 | 140 | 7.34 | 9.97 |
+| 4 | 1,000 | 443 | 9.08 | 13.54 |
+| 16 | 10 | 1,042 | 14.86 | 28.13 |
+| 16 | 1,000 | 898 | 17.52 | 28.71 |
+
+- One search uses about one core and takes about 7 ms. The ceiling is about 1,040 searches per second on this laptop, the limit of the cores.
+- The service was ready after 10.1 s with the index and held 399 MB.
+
+**Tools and Tests**
+
+- #327: 8 files, 174 insertions and 47 deletions. `src/featureforge/embedding_index.py` holds the rank table, `scripts/benchmark_embedding_search.py` the tie case, two test files new cases, and the benchmarks report, ADR-032, STATUS and CHANGELOG the numbers. 85 tests of the embedding area passed.
+- #328: 7 files, 473 insertions and 7 deletions. The new script `scripts/benchmark_embedding_search_concurrency.py` (338 lines), a `ready_timeout` for `start_server` in `scripts/benchmark_feature_serving.py` (default 30 s as before), 10 new unit tests, the section "Concurrent searches" in the benchmarks report, and changes in ADR-032, STATUS and CHANGELOG.
+- Locally: `ruff check .` and `ruff format --check .` clean, 2130 unit tests passed in 93 s with two Starlette and httpx deprecation warnings.
+- Not covered by a test: the run itself (the start of the service and the scenarios ran by hand once). The 10 tests cover the parsing of scenarios, the window of the search summary and the search bodies.
+- After the merge: `main` is at `8c2db77`, the local branches are deleted, `git status --short` is empty.
+
+**What Went Wrong**
+
+- The first version of the search sorted every vector of a tie at the edge of k. I found it only because I measured identical vectors, and it cost about 135 ms at 1,000,000 vectors against 6.6 ms after the fix.
+- Reading my own script before the run, I saw that `start_server` waits at most 30 s for `/readyz`. A service that loads an index first would have been killed as "not ready", so the script got a `ready_timeout`.
+- The log of the run showed the header of the next scenario above the table of the previous one. Stderr is unbuffered and stdout is buffered by `tee`. Only the labels printed together with each table were right.
+- With one search client the lookups were faster at p50 than without (1.11 against 1.60 ms). That is not a speedup from searching. I did not find the cause (probably CPU power states).
+- One run (1 search client, third run) had 45 of 150,000 entries as `backend_error` with `TimeoutError` and a maximum of 52.2 ms against a budget of 50 ms. The 17 other runs had none. I documented the run and did not claim a cause.
+- The first look at the numbers suggested a link between the search and the timeouts. The sixteen runs with 16 searches had none, so the data does not support it.
+
+**What I Deliberately Skipped**
+
+- A limit on concurrent searches. The lookup stays under its target up to 16 searches, so it is a named limit in the documents.
+- An approximate index (HNSW or IVF). The exact search is measured and documented, an ANN index is a different decision.
+- A Cassandra reader for embeddings. Cassandra is already shown for feature serving.
+- 128 numbers or more than 1,000,000 vectors under concurrency, and more than one service process.
+- A drill for a search overload, and the cause of the timeout run.
+- The decision on the scope of the embeddings was made (see below), the work follows tomorrow.
+  
+**What I Understood**
+
+- A tie is not an edge case for an exact search. All vectors with the same score decide the cost, so the worst case must be measured with identical vectors.
+- A concurrency benchmark needs the baseline in every round and not once at the start, so that drift does not favour one side.
+- The effect of a background job on a latency target depends on the cores it uses. Up to 4 searches did nothing visible, and 16 searches that used 10.4 of 14 cores tripled the p50 and still kept the p99 under the target.
+- The event loop stays free when the work runs in the thread pool. The lag stayed at 4.4 ms or less, so the search does not block other requests, it only competes for cores.
+- A speedup that has no reason (1.11 against 1.60 ms) is an open question, so I do not read p50 differences of about 1 ms.
+- Printing a table and its label on different streams makes a log through `tee` misleading. The label belongs with its table.
+- A feature is operational when it has an alert with a test, a runbook and a stated limit, not when it is measured. The repository has this rule for all 17 alert rules, and the search is the one part without it.
+
+>**Decision | When Is the Search "Operational"?**
+>- For 1.1.0 the search counts as operational only with an alert rule and its `promtool` test (with a healthy case that fires nothing), a runbook section, and a clear statement that the index is a start snapshot, refreshed only by a restart.
+>- Until then it stays "built and measured".
+>- The alert threshold comes from the measurements: 7 ms per search at 1,000,000 vectors of 8 numbers, and a lookup p99 of 13.5 ms at 16 concurrent searches.
+
+**Takeaway**
+
+With identical vectors the exact search takes 6.6 ms at 1,000,000 and 25.8 ms at 4,000,000 vectors, and up to 4 concurrent searches do not change the p99 of the lookup at 1,000 requests per second. 16 searches raise it from 5.3 to 13.5 ms without a failed request, and the event loop never lags over 50 ms. What is not shown: 128 numbers or a larger index under concurrency, more than one process, the cause of the one timeout run, and an alert or a runbook for the search.
+
+---
+
 ## December 26, 2026
 
 **FeatureForge | One Hot Entity, the Number of Observations and a Prefilter That Was Not Adopted**

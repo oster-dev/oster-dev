@@ -7,6 +7,96 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 28, 2026
+
+**FeatureForge | An Alert, a Runbook and a Drill That Make the Similarity Search Operational**
+
+Two PRs of the exact embedding search merged on December 28 (#329 and #330). CI is green. #329 changes configuration and documents only, #330 adds a script, its tests and documents. No code under `src/` changed. The starting point was the decision from the night before: the search counts as operational only with an alert and its test, a runbook and a statement about the refresh of its index. The alert had passed its unit tests and had never fired against a live service. #330 landed shortly after midnight, so GitHub dates it December 29.
+
+**Life | Return Flight from Mallorca to Cologne**
+
+- Return flight from Mallorca to Cologne on December 28. A stressful day, after a very relaxed time on the island.
+- I landed in the early evening and worked on the search right after. One topic at a time again, and from tomorrow full speed.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #329 | `2802adb` | green | feat: an alert and a runbook for the exact similarity search |
+| #330 | `8b2739c` | green | feat: a drill that overloads the similarity search and shows the alert firing |
+
+**The Question and the Method**
+
+- Does the search get an alert that stays silent in normal use, fires under an overload and resolves afterwards, shown by a unit test and by a live run?
+- #329: the rule `EmbeddingSearchLatencyHigh` reads `featureforge_embedding_search_duration_seconds` and fires when the p99 is above 50 ms for 5 minutes. 50 ms is a bucket edge and the p99 up to which the exact search was measured (4,000,000 vectors). Three `promtool` tests: it fires when the p99 lies between 50 and 100 ms, it stays silent when every search is under 25 ms, and it stays silent without any search (`histogram_quantile` returns `NaN`).
+- #329: a runbook `docs/runbooks/embedding-search-slow.md` with symptom, first checks, causes with the measured numbers, what to do and what not to do. The refresh statement: the index is a snapshot of the start of the service, its age is `time() - featureforge_embedding_index_built_timestamp_seconds`, a vector expires from Redis after 48 hours (`online.ttl`) and the lookup then answers `missing` while the index still returns it, and a restart refreshes the index. No alert reads the age, because every service that runs longer than a day would fire it.
+- #330: a drill script that seeds 4,000,000 users with different vectors of 8 numbers in Redis database 6, starts the service with `--embeddings-index` and runs one search client for 90 s (baseline), 16 clients for 720 s (load) and one client again until the alert has been inactive for 30 s. It asks Prometheus every 5 s for the state of the alert (scrape every 5 s, evaluation every 15 s) and checks five things. It refuses to start if Prometheus does not know the rule or the alert is still active from an earlier run.
+- 4,000,000 vectors because one search takes 26.5 ms at the client there, so 16 clients cross 50 ms.
+
+**What the Measurements Showed**
+
+| Measure | Baseline (1 client) | Load (16 clients) | Recovery (1 client) |
+|---|---|---|---|
+| Searches per second | 39 | 275 | 38 |
+| Client p50 (ms) | 26.5 | 56.8 | 26.7 to 27.7 |
+| Client p99 (ms) | 35.7 | 100.7 to 102.8 | 36.1 to 37.5 |
+| p99 from the histogram (ms) | 49.5 | 99.4 | 49.6 |
+| Cores of the service | 1.13 | 12.6 | 1.13 |
+| State of the alert | inactive | pending, then firing | firing, then inactive |
+
+| Time of the alert | Seconds |
+|---|---|
+| Pending, after the start of the load | 30.1 |
+| Firing, after the start of the load | 330.5 |
+| Inactive, after the end of the load | 316.6 |
+
+- The alert stayed inactive in the baseline, went pending 30.1 s after the start of the load and fired 300.4 s later, which is its `for: 5m`. All five checks of the drill hold.
+- The search was back to normal in the first minute after the load (client p99 37.5 ms), and the alert still fired for five more minutes. The rate over 5 minutes keeps the slow searches in its window until they leave it, so the alert resolves 5.3 minutes after the load ends.
+- The p99 from the histogram is an interpolation inside a bucket, so it shows 49.5 ms in the baseline where the client measures 35.7 ms. This does not change the decision of the alert: 50 ms is a bucket edge, so it fires exactly when more than 1 percent of the searches take longer than 50 ms.
+- 16 clients on 4,000,000 vectors reach 275 searches per second and use 12.6 of 14 cores. One search used about 29 ms of CPU alone and about 46 ms under 16 clients. The cause was not examined.
+- The service was ready after 41.3 s and held 1,411 MB after the start. The index itself is 160 MB by the formula `4 × dimension + 8` bytes per vector, and the rest was not examined.
+
+**Tools and Tests**
+
+- #329: 12 files, 181 insertions and 31 deletions. The rule in `docker/prometheus/alerts.yml`, the three tests in `alerts_test.yml`, the new runbook, a link in `embedding-service.md`, four metric rows and a rule row in `docs/observability.md`, and changes in ADR-032, STATUS and CHANGELOG.
+- #330: 17 files, 1,806 insertions and 32 deletions. `scripts/drill_embedding_search.py` (360 lines), 6 new unit tests for its evaluation (the quantile from two scrapes, the alert times of a full cycle, an alert that is active before the load, the checks), the report `docs/drills/embedding-search-overload.md` with its data (JSON, CSV, log), a row in the drills index and an eleventh card in `docs/images/recovery-drills.svg`.
+- The documents now count 18 alert rules, 19 runbooks and 11 drill reports. `tests/unit/test_docs_counts.py` checks all of them, including the CHANGELOG and the images.
+- Locally: `ruff check .` and `ruff format --check .` clean, `promtool check config` and `promtool test rules` with `prom/prometheus:v3.16.0` passed, and 2137 unit tests passed in 88 s with two Starlette and httpx deprecation warnings.
+- Not covered by a test: the live run itself (it ran once), the preflight and the loop that drives the clients.
+- After the merge: `main` is at `8b2739c`, the local branch is deleted, `git status --short` is empty.
+
+**What Went Wrong**
+
+- The first run of the count tests failed in the CHANGELOG (three lines still said seventeen alert rules) and in STATUS (the runbook count said eighteen with 19 files). The tests check the CHANGELOG as well, so older lines changed too.
+- My patch script wrote a lowercase "eighteen" at the start of a sentence and of a table cell. I found it in the diff and fixed it in two passes.
+- I took the README for out of date because of an old cached copy of the page. The file on `main` already said that the search is built, so I checked the file and not the page.
+- The recovery drills image is written by hand as a grid of cards, and its text counts the drills. A new drill needs a new card in the free slot of the last row, not only a new number.
+- The p99 from the histogram showed 49.5 ms in the baseline, 0.5 ms below the threshold, and it looked like a thin margin. It is the interpolation inside the bucket from 25 to 50 ms, and the client p99 was 35.7 ms.
+
+**What I Deliberately Skipped**
+
+- Finer buckets for the search histogram. The decision of the alert is exact at a bucket edge, only the displayed p99 is an estimate.
+- An alert on the age of the index, a periodic reload of the index and a limit on concurrent searches.
+- Lookups during the drill, a repeat of the run, 6,000,000 vectors and 128 numbers.
+- The delivery to the Alertmanager. A separate drill covers it, and this one reads the state from Prometheus.
+- The cause of the 1,411 MB after the start and of the growth of the CPU per search under 16 clients.
+
+**What I Understood**
+
+- A threshold on a bucket edge makes an alert on a histogram exact: it fires when more than 1 percent of the requests are slower than the edge. The p99 that Prometheus interpolates inside a bucket is only an estimate.
+- The time an alert needs to resolve is set by its rate window and not by the recovery of the service. The search was healthy after one minute and the alert resolved after five, so the runbook names this time.
+- A unit test and a drill show different things. The test shows the logic, including the silence without any search (`NaN`). The drill shows the chain from the scrape through the evaluation to the state, which the test cannot show.
+- The cost of one search is not constant under load: about 29 ms of CPU alone and about 46 ms under 16 clients. Capacity comes from the measured saturation (275 searches per second at 4,000,000 vectors), not from the latency of one search times the clients.
+- A drill needs a preflight. A rule that Prometheus does not know yet, or an alert that is still active from a run before, would make the result wrong without any error.
+- A count in a document is a test. Every new rule, runbook or drill report changes several documents, and a patch script that checks each anchor once and writes only at the end makes that safe.
+- Look at the file and not at a cached page before saying that a document is out of date.
+
+**Takeaway**
+
+`EmbeddingSearchLatencyHigh` stayed inactive with one search client, went pending 30 s after 16 clients started on 4,000,000 vectors, fired after 330 s and was inactive 317 s after the load ended. The search has an alert with three tests, a runbook and a stated refresh, so the documents call it operational. What is not shown: lookups next to the overload, 128 numbers or more than 4,000,000 vectors, a repeat of the run, the cause of the 1,411 MB, and the delivery of this alert to the Alertmanager.
+
+---
+
 ## December 27, 2026
 
 **FeatureForge | The Tie at the Edge of k, Concurrent Searches Against the Lookup and What Makes the Search Operational**

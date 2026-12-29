@@ -7,6 +7,107 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 29, 2026
+
+**FeatureForge | Release 1.1.0 and the First Measurement of the Embedding Endpoint on Cassandra**
+
+Six PRs merged on December 29 (#331 to #336). CI is green. The first three (#331 to #333) fix the similarity index, let the embedding endpoint read from Cassandra and release 1.1.0. #334 aligns the documents with the release and #335 adds a quickstart for embeddings. The last one, #336, measures the thing that the release listed as a known limit: the latency of the embedding endpoint on Cassandra, for 8, 128 and 768 numbers per vector, next to the Redis numbers of December 20. #336 landed shortly before midnight, so GitHub dates it December 30.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #331 | `850550e` | green | fix: the similarity index keeps its rows in the order of the entity values and holds less memory |
+| #332 | `0a64179` | green | feat: the embedding endpoint reads from Cassandra |
+| #333 | `1c3390e` | green | chore: release 1.1.0 |
+| #334 | `f51106e` | green | docs: align the documents with 1.1.0 |
+| #335 | `f98e02e` | green | feat: a quickstart for embeddings |
+| #336 | `3b24375` | green | feat: the embedding benchmark runs against Cassandra |
+
+**The Question and the Method**
+
+- How fast is the embedding endpoint on Cassandra compared with Redis, and how does it fail? ADR-033 said that the latency on Cassandra is not measured, and the notes of 1.1.0 list it as a known limit.
+- #331: the similarity index keeps its rows in the ascending order of their entity values, so the position of a row is its rank. It needs no rank table and no dictionary from entity value to position. STATUS now names 1,110 MB for a service with 4,000,000 vectors of 8 numbers after its start, where the drill of December 28 reported 1,411 MB.
+- #332: when the feature specs name Cassandra, `--embeddings-dir` serves the embedding specs through the same session and keyspace, with one query per entity partition and a status per entry. Features and embeddings of one service must name the same store. The similarity search is refused on Cassandra, and the materializer still writes Redis only.
+- #333 and #334: 1.1.0 is released, and the next PR aligns the blueprint, STATUS (eighteen alert rules everywhere, the limits of embeddings on Cassandra) and the other documents with it.
+- #335: `make quickstart-embeddings` starts Redis, writes two demo vectors for `user_embedding` through the Redis store, starts a second `featureforge-serve` with `--embeddings-dir` on port 8081 and asks about three users: one fresh (`ok`, 8 numbers, model `2026-12`), one 25 hours old (`stale`, the vector is still there) and one never written (`missing`).
+- #336: the same load generator as for Redis, with `--backend cassandra` (Redis stays the default). The benchmark has its own keyspace `ff_loadtest_embeddings`, seeds 100,000 users (6 s for 8 and 128 numbers, 10 s for 768), marks the dimension, flushes and waits until no compaction is pending (`settle_cassandra` now takes the keyspace as an argument, default unchanged). Cassandra 5.0.9 as one node in a container on the same laptop, the only container that ran, one uvicorn process, 5 users per request, Zipf-like users, 4 client processes, a 10 s warm-up and 3 runs of 30 s per rate.
+- A smoke test first: 8 numbers, 2,000 users, two rates of 5 s, exit code 0. Then dimension 8 (two series of 3 runs, 6 runs per rate), then 128 and 768 (one series each), 78 runs in total. The probe answers had the size of the Redis runs (2,009, 14,529 and 82,219 bytes).
+- All four reports carry the commit `5aed42f` and `dirty: false`. The Redis numbers are from December 20 and from other commits, so the comparison is between two sessions on the same laptop.
+
+**What the Measurements Showed**
+
+| Dimension | Highest rate with p99 up to 25 ms (Cassandra / Redis) | Saturation, req/s (Cassandra) | Saturation, req/s (Redis) | CPU per request ms (Cassandra) | CPU per request ms (Redis) |
+|---|---|---|---|---|---|
+| 8 | 1,500 / 4,000 | 2,393 to 2,413 | 5,711 to 5,771 | 0.49 to 0.53 | 0.19 to 0.20 |
+| 128 | 1,000 / 1,000 | 1,255 to 1,265 | 2,031 to 2,048 | 0.80 to 0.83 | 0.58 to 0.59 |
+| 768 | 200 / 300 | 417 to 497 | 464 to 476 | 2.70 | 2.08 |
+
+| Case | Result |
+|---|---|
+| Timeouts below saturation | 8 of 66 runs, 216 requests of about 1.27 million (0.017 percent), all `OperationTimedOut` |
+| Worst run | dimension 128 at 750 req/s, 96 of 22,500 requests (0.43 percent) |
+| First series of dimension 8 and its rerun | 4 of 18 runs, then 2 of 18 |
+| Overload of dimension 768 at 500 req/s | 10,635 to 23,430 of 75,000 entries failed (14.2 to 31.2 percent), Redis 3.7 to 6.0 percent |
+| Overload of dimension 8 and 128 | no failed entries, the client p50 grows to seconds |
+
+| Case | Histogram p99 ms |
+|---|---|
+| Not saturated and all entries ok, every run of the three dimensions | at most 26.6 (dimension 768, 50 req/s) |
+| Not saturated with failed entries (the 8 runs) | 7.3 to 23.7 |
+| Saturated, no failed entries: dimension 8 at 3,000 req/s | 24.9 to 25.0 |
+| Saturated, no failed entries: dimension 128 at 1,500 req/s | 49.1 |
+| Failed entries: dimension 768 at 500 req/s | 99.5 to 99.9 |
+
+- One process on Cassandra completes about 42 percent of the Redis saturation with 8 numbers and about 62 percent with 128 numbers (midpoints of the ranges). The extra CPU per request shrinks with the size of the answer: about 2.6 times at 8 numbers, 1.4 times at 128 and 1.3 times at 768.
+- A failed query fails all five entries of its request, so the failed entries are always a multiple of five. The timeouts do not cluster: they appear at 100, 250, 300, 750, 1,000 and 2,000 req/s, in the first series and in the rerun on warm data.
+- In run 2 of dimension 768 at 500 req/s, 13,795 of the 23,430 failed entries are `NoHostAvailable` and the rest are timeouts. This run has the highest achieved rate of the three (497 req/s), so failing requests count as completed. The saturation of dimension 768 is a range and not a limit.
+- Latency is higher at low rates than at medium rates, as on Redis: dimension 8 has a client p50 of 8.48 to 9.63 ms at 100 req/s and 2.44 to 2.95 ms at 1,000 req/s.
+- The Cassandra log has no GC message after the first series. It warns that `vm.max_map_count` is 262144 and below the recommended 1048575.
+
+**Tools and Tests**
+
+- #336: 11 files, 4,507 insertions and 22 deletions, squashed from three commits. `scripts/benchmark_embedding_serving.py` (167 changed lines), a keyspace argument in `settle_cassandra` of `scripts/run_serving_benchmark.py`, a new test file `tests/unit/test_benchmark_embedding_serving_cassandra.py` (109 lines), a Cassandra section in `docs/benchmarks-embeddings.md` (116 lines), ADR-033, STATUS (four lines changed and a new limit for the timeouts), a CHANGELOG entry and four reports in `docs/benchmarks/`.
+- Locally: `ruff check .` and `ruff format --check .` clean, 34 tests of the three benchmark test files passed, and 2162 unit tests passed in 89 s with two deprecation warnings from Starlette and anyio (the test client with httpx, an alias of `BlockingPortal`). The count was 2137 on December 28.
+- #332: eleven unit tests with a fake session, two tests of the start of the service and seven integration tests against Cassandra.
+- #335: `ruff`, the format check and the targeted tests were clean, and `MYPYPATH=src mypy scripts/quickstart_embeddings.py` passed. The run of the quickstart ended with exit code 0.
+- Not covered by a test: the benchmark runs themselves, the wait for the compaction against a real Cassandra, and the quickstart against a clean machine.
+- After the merge: `main` is at `3b24375`, the remote branch is gone, the local branch is deleted with `git branch -D` (a squash merge is not seen by `-d`), `docker compose ps` is empty.
+
+**What Went Wrong**
+
+- The first real run of the quickstart failed at the first `store.write` with a `WatchError`. I tried `decode_responses` in both variants, and both wrote successfully, so they did not explain it. A later run passed. The cause is open.
+- A background monitor of the quickstart showed nothing, because the process was suspended while it waited for input from the terminal.
+- I compared the CPU per request of Cassandra at saturation (0.41, 0.77 and about 2.1 ms) with the Redis numbers, which the report measures at the highest rate with a p99 up to 25 ms. With one definition for both, the numbers are 0.49 to 0.53, 0.80 to 0.83 and 2.70 ms, and the gap to Redis is larger than I had said.
+- My hypothesis for the timeouts was a cold cache after the seeding. A rerun on warm data had fewer runs with failures (2 of 18 against 4 of 18) but not none, and at other rates, so the cache does not explain them.
+- A heredoc of about 170 lines was cut off in the terminal, and the patch never ran. Nothing was half changed, and I split it into a file with the text and a short patch script.
+- `fold` joined words at its line breaks ("onelaptop"), so an anchor across a break would not have matched. I used only anchors inside one line, and the patch printed `ok` or `MISSING` for each.
+
+**What I Deliberately Skipped**
+
+- The cause of the timeouts. The log has no GC message, and I did not change `vm.max_map_count`.
+- The memory of the endpoint and the CPU of the Cassandra container on Cassandra.
+- A run of Redis in the same session as Cassandra.
+- The notes of 1.1.0 and the line "Known limits at 1.1.0" in the README. They describe the release, and STATUS is the document for the current state.
+- A Cassandra target of the materializer, a similarity search on Cassandra, an asynchronous Cassandra reader and a drill that stops Cassandra under the endpoint.
+- A check of whether the alert on backend errors sees the timeouts.
+
+**What I Understood**
+
+- A comparison needs one definition of each number for both backends. The highest rate with a p99 up to 25 ms, and the CPU per request at that rate, make Redis and Cassandra comparable. A number at saturation is a different measure.
+- Overload looks different per backend and per size. With 8 and 128 numbers the service queues and answers everything. With 768 numbers on Cassandra it fails entries, and the failing requests raise the achieved rate, so a saturation is a range there.
+- A latency alert on the p99 of the lookup does not see a rare timeout. At 0.017 percent of the requests the p99 stays at 7.3 to 23.7 ms. It also stays under 50 ms for a saturated process of dimension 8 and by 0.9 ms for dimension 128. Only the overload of dimension 768 crosses it.
+- A rerun tests a hypothesis. Warm data gave fewer failures but not none, so the cold cache is not the cause. I report both series and not the better one.
+- A release is a snapshot of its limits. The next PR closes a limit in STATUS and CHANGELOG, and the notes of the release stay as they were.
+- `git branch -d` does not know a squash merge. The state from `gh pr view` says whether the branch is merged, and then `-D` is safe.
+- A patch script that counts each anchor and says `ok` or `MISSING` is safe to run on a document. A paste of many lines is not safe in a terminal, so the text goes into a file first.
+
+**Takeaway**
+
+One service process on Cassandra completes 2,393 to 2,413 req/s with 8 numbers, 1,255 to 1,265 with 128 numbers and 417 to 497 with 768 numbers. The highest rate with a p99 up to 25 ms is 1,500, 1,000 and 200 req/s, against 4,000, 1,000 and 300 on Redis. A few queries run into the budget of 50 ms (0.017 percent of the requests below saturation), and the overload of 768 numbers fails 14.2 to 31.2 percent of the entries. What is not shown: the cause of the timeouts, the memory of the endpoint, the CPU of the Cassandra container, Redis in the same session, more than one process, and a network between client and service.
+
+---
+
 ## December 28, 2026
 
 **FeatureForge | An Alert, a Runbook and a Drill That Make the Similarity Search Operational**

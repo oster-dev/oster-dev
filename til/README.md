@@ -13,6 +13,10 @@ TIL Started: April 13, 2026
 
 One day after #338, I checked the locked stack on `main` with my own runs and wrote the result down as a report. The streaming benchmark reproduces the committed reference within 1 percent at all three levels of parallelism. The report is merged and lists what it does not show.
 
+**Year End**
+
+It was a tiring and exciting year. The roadmap, the experiences and the challenges were breathtaking. I close the day at 19:40 and spend New Year's Eve with my family. I look forward to 2027.
+
 **Commits Merged**
 
 | Commit | State | Message |
@@ -47,7 +51,6 @@ The report is `docs/verification/2026-12-31-stack-verification.md`: one file, 56
 - The first run at parallelism 4 failed: the job died with `NoRestartBackoffTimeStrategy` and "TaskManager no longer reachable". Docker had restarted the TaskManager (`RestartCount=1`, `OOMKilled=false`, `ExitCode=0`). The restart policy from the audit patch worked, but the cause of the exit is not found. The rerun after a clean recreate passed.
 - A run at parallelism 1 failed while `pytest` ran in a second terminal. With the stack up, `pytest` also runs `tests/integration`, and `test_generic_job_partitions.py:44` recreates the TaskManager. The timestamp (`Started=18:51:32`, `RestartCount=0`) showed it. Benchmarks and integration tests must not run at the same time.
 - My first query for the failed job took the last job of a name and hit an old, finished one (`IndexError`). The job list with states was the right query.
-- Smaller errors: two Ctrl-C presses interrupted the cleanup of the Kafka topics and left a job running, which I cancelled through the REST API. zsh refused an unquoted `--include=*.yml`. `git branch -d` said "not fully merged" after the squash merge.
 
 **My Position**
 

@@ -7,6 +7,75 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 31, 2026
+
+**FeatureForge | Verifying the Locked Stack After the Audit Patch**
+
+One day after #338, I checked the locked stack on `main` with my own runs and wrote the result down as a report. The streaming benchmark reproduces the committed reference within 1 percent at all three levels of parallelism. The report is merged and lists what it does not show.
+
+**Commits Merged**
+
+| Commit | State | Message |
+|---|---|---|
+| `89334ef` | `main` before the report | the state that I verified |
+| `758982b` | `main` after the merge | docs: verification of the locked stack on 2026-12-31 |
+
+The report is `docs/verification/2026-12-31-stack-verification.md`: one file, 56 lines, no code change.
+
+**The Question and the Method**
+
+- Does the locked stack behave like the committed benchmark report says? I ran `scripts/benchmark_stream_parallelism.py` with 6,000 events, the size of the reference run, one run per level.
+- Reference: `docs/benchmarks/stream-parallelism-c7e6f02.json` (median of three runs). Flink 1.20.3, one TaskManager with 4 slots and 6,144 MiB (`docker/compose.scale.yml`), Docker VM with 7.75 GiB.
+- Every run is checked against exact numbers: 79,954 windows, `play_count_sum` 360,000 (60 windows per event), no duplicate, no late record. The data is deterministic, so a correct stack returns these numbers every time.
+
+**Results**
+
+| Parallelism | Run time s | Events/s | Window updates/s | Reference run time s | Difference |
+|---|---|---|---|---|---|
+| 1 | 251.43 | 23.9 | 1,431.8 | 252.8 | -0.5% |
+| 2 | 157.0 | 38.2 | 2,293.0 | 158.3 | -0.8% |
+| 4 | 98.94 | 60.6 | 3,638.6 | 98.7 | +0.2% |
+
+- Speedup 1.60 at two and 2.54 at four (reference 1.60 and 2.56), efficiency 80% and 64%.
+- The first smoke run with 20,000 events at parallelism 1 took 742.09 s (27 events/s, 1,617 window updates/s, 86,919 windows, sum 1,200,000, correct). I did not compare its rate with the reference, because the events per second depend on the size of the run.
+- `pytest tests/unit`: 2,234 passed, 3 skipped in 88 s. The skips are an install without the lock (`test_dependency_lock.py:45`).
+- The `flink_*` names that the alert rules and dashboards use exist in Prometheus while a job runs. Three more hits of my search were JSON keys of benchmark reports and the name of a CI script, not metrics.
+
+**What Went Wrong**
+
+- I first read the 27 events per second as a sign of a sick stack and looked at memory (7.75 GiB, swap in use). The reference report says that the rate is low for this spec by design: every event updates 60 windows, and the cost follows the windows. The reading was wrong, and the report had the answer.
+- The first run at parallelism 4 failed: the job died with `NoRestartBackoffTimeStrategy` and "TaskManager no longer reachable". Docker had restarted the TaskManager (`RestartCount=1`, `OOMKilled=false`, `ExitCode=0`). The restart policy from the audit patch worked, but the cause of the exit is not found. The rerun after a clean recreate passed.
+- A run at parallelism 1 failed while `pytest` ran in a second terminal. With the stack up, `pytest` also runs `tests/integration`, and `test_generic_job_partitions.py:44` recreates the TaskManager. The timestamp (`Started=18:51:32`, `RestartCount=0`) showed it. Benchmarks and integration tests must not run at the same time.
+- My first query for the failed job took the last job of a name and hit an old, finished one (`IndexError`). The job list with states was the right query.
+- Smaller errors: two Ctrl-C presses interrupted the cleanup of the Kafka topics and left a job running, which I cancelled through the REST API. zsh refused an unquoted `--include=*.yml`. `git branch -d` said "not fully merged" after the squash merge.
+
+**My Position**
+
+I used Perplexity to read the outputs, to find the next command and to write the report and the PR text. I ran every command, read the failures, and decided what goes into the report and what it must not claim. The report names the open cause of the first TaskManager exit and the limits of one run per level.
+
+**What I Deliberately Skipped**
+
+- The cause of the first TaskManager exit. I did not reproduce it, and the report says so.
+- Three repeats per level. The reference range is below 1 percent, so one run is enough for a comparison and not for a range.
+- The difference of 11 tests between 2,245 (an earlier run of the whole suite) and 2,234 (`tests/unit`). It is noted in the report and not examined.
+- D5 (the empty window), a drill with `kill -9`, evidence on a Linux host and on AWS (plan steps 6 to 8), and the Dependabot branch that GitHub updated by force.
+
+**What I Understood**
+
+- A low number is not a defect until the reference says what to expect. I read the benchmark report before I blamed the machine.
+- Benchmarks and integration tests compete for the same containers. `pytest tests/unit` is the safe local run when the stack is up.
+- A deterministic run proves correctness: the same 79,954 windows and the sum 360,000 at every level mean that nothing was lost, whatever the speed.
+- `RestartCount`, `OOMKilled`, `ExitCode` and `StartedAt` tell apart a restart policy, a memory kill and a recreate by a command.
+- Compare rates only at the same size of run. Compare ratios (speedup, efficiency) across machines.
+- A report that lists what it does not show is more useful than one that looks complete.
+- After a squash merge, `git branch -D` is the right delete, and I check that the content is on `main` first.
+
+**Takeaway**
+
+On `89334ef` the locked stack reproduces the committed streaming benchmark within 1 percent at parallelism 1, 2 and 4, with exact window counts and sums, 2,234 unit tests passing and the alert metric names present in Prometheus. The report is on `main`. Open: the cause of one TaskManager exit, three repeats per level, evidence outside one laptop, and D5.
+
+---
+
 ## December 30, 2026
 
 **FeatureForge | An Audit Review with Perplexity and the Audit Patch (#338)**

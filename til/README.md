@@ -7,6 +7,86 @@ TIL Started: April 13, 2026
 
 ---
 
+## December 30, 2026
+
+**FeatureForge | An Audit Review with Perplexity and the Audit Patch (#338)**
+
+Two PRs merged on December 30. #337 states a cause for the timeouts below saturation. #338 is the patch of an audit of exactly that commit. The audit was made with Perplexity (Sonnet 5.6 on Perplexity Computer), and I say so here on purpose. #338 landed shortly after midnight, so GitHub dates it December 31.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #337 | `b26030a` | green  | docs: the timeouts below saturation most likely come from Docker VM stalls |
+| #338 | `0c5ad09` | green  | fix: correct the data, serving, build and documentation findings of the audit |
+
+**The Question and the Method**
+
+- Is FeatureForge at `b26030a` as correct as its README says? I asked for a deep review of the repository and a patch for what it finds.
+- The review ran four reviewers in parallel: the data path, serving and operations and security, tests and dependencies, documents and measurements. Then the important findings were checked a second time. Each finding carries a grade: N (reproduced by running it again), G (read in the code) or P (only the reviewer saw it, to be confirmed before the fix).
+- State at the audit: `ruff` and `mypy` clean, 2,171 tests without infrastructure, 88 percent coverage. The Docker tests did not run in the review.
+- Result: 33 numbered findings and a plan in eight steps. Claims first, then silent data errors, build, history and skew, operations, evidence on a real environment, the showcase, and new features last. Every fix gets a test that is red without it.
+- The patch is one PR of 29 commits, squashed: 91 files, 8,199 insertions and 471 deletions, of which `uv.lock` is 4,416 lines.
+- The deep review including the patch cost 2,723 tokens.
+
+**What the Audit Found**
+
+| Group | Examples | 
+|---|---|
+| Wrong data (D1 to D8) | A duplicate request row doubles the counters (D1). All spec versions share one history table and the reader did not filter by version, so v1 returned the v2 value (D2). The materializer wrote history only every 1,000 records, and a kill lost it (D4). Training on `published_as_of` aborted because the status column counted as a feature (D6). |
+| Wrong claims (C1 to C8) | The README said "strictly before the observation time", the code uses `<=` and the linked test expects the event at that time to count (C1). A test linked as proof replaced the gate it should prove (C2). ADR-016 said that nothing is implemented (C5). The docs blamed Docker VM stalls for the timeouts with too little evidence (C6). |
+| Operations (A1 to A10) | No alert on `missing`, none for a failed Flink job, backend exceptions never logged, no size limits (a 10 MB `user_id` was accepted). |
+| Build (B1 to B7) | The lower bound of `prometheus-client` pulled Feast down to 0.58.0 and redis-py to 4.6.0 while the images shipped 5.3.1. There was no lockfile, and CI tested a client that is not shipped. |
+
+- The audit rated the claim of #337 as too weak: one failing run tied in time, four of seven pauses only in the Cassandra container, no committed detector data. The cause is worded as open now.
+- D5 (a window that empties keeps the old counter online while training computes 0) is a decision, not a quick fix. It is written down as ADR-034, and the fix stays open.
+
+**Tools and Tests**
+
+- #338: new modules `request_limits.py` and `error_log.py`, `uv.lock` and locked requirements for the Flink and MLflow images, `scripts/ci/install_locked.sh`, `alerts.yml` (+68 lines) with `alerts_test.yml` (+224 lines), and ADR-034.
+- New tests: `test_serving_guards.py` (370 lines), `test_dependency_lock.py`, `test_compose_restart.py`, `test_java_skip.py`, `test_published_spark_version.py`, and a shared `conftest.py`.
+- Locally: the store outage drill passed on Redis and on Cassandra (2 passed in 42 s) and `ruff` was clean on the changed test.
+- Not run on my machine before the push: the Kafka, Flink and Cassandra integration tests. CI ran them, and CI found two real failures.
+- Not covered by a test: a real Flink failure with the new alert, and a hard kill of the materializer.
+
+**What Went Wrong**
+
+- The store outage drill failed on both backends: the second run wrote 400 entries, the test expected 450 (`650 % 100 + 400`). The patch settles the offset at the failed write, so the offset is 650 and the second run replays nothing. The old test had pinned the 50 replays. The check for missing keys comes before that sum and passed, so nothing was lost. I changed the assertion to `{"written": AFTER}` and measured the drill again: 400 written, 0 replayed, ended 0.2 s after the stop, store back after 7.9 s (Redis) and 11.1 s (Cassandra). The report keeps the old measurement as history.
+- The skip-rate materialization test failed with `AttributeError: 'Namespace' object has no attribute 'commit_interval_seconds'`. The defaults of the two new settings lived only in the argument parser, and the test builds its own namespace. I moved the defaults into `materialize()`.
+- I first suspected a runner problem and wanted to rerun the failed jobs. The log showed a deterministic error, and a rerun would not have changed it.
+- #337 stated a cause for the timeouts that I could not support. It was merged the same day, and the audit took it apart.
+  
+**My Position**
+
+Whether this review was necessary can be argued, and so can the question whether it takes quality from the project. My view: I want to move forward. I fixed errors and gaps in this project mostly without such tools, and I want to keep doing that. Realistically, some things cost far more time and effort by hand than with a tool, and this patch was one of them: 33 findings across the data path, serving, build and documentation, and I reached limits of my own time and attention. I chose the patch for efficiency and effectiveness.
+
+I am not a vibe coder. I am a Data and Feature Infrastructure ML engineer who built this knowledge by hard work. In this case I set the scope, ran the drills on my machine, took the failing tests apart, and decided on the merge. The tool wrote the patch, and I say that here. The squash commit keeps the `Co-authored-by` lines of the 29 commits for the same reason.
+
+**What I Deliberately Skipped**
+
+- Steps 6 to 8 of the plan: evidence on a real environment (a Linux host for the timeouts, a small AWS run, load from a separate client), a short README, and new features such as a Cassandra target of the materializer.
+- A fix for D5. ADR-034 records the decision, and the code is unchanged.
+- A drill with `kill -9` on the materializer. A hard kill skips the settle, so the next run replays the records since the last commit. That is harmless because the writes are idempotent, but it is not measured.
+- Removing the `Co-authored-by` lines from the squash commit. It would also drop the GitHub signature.
+- Two new Dependabot branches (aws-cli and Grafana). They need a CI run before a merge.
+
+**What I Understood**
+
+- A fix that changes behavior must change the test that pinned the old behavior. The red test showed the improvement: 50 replays became 0.
+- The order of the asserts tells what already passed. The check for missing keys came before the failing sum, so no data was lost.
+- A default that lives only in the argument parser is not a default for other callers. A function that takes a namespace needs its own defaults.
+- A rerun helps against a flaky runner and not against a deterministic error. The failing part of the log comes first.
+- An audit finding has an evidence grade. A finding that only the reviewer saw (P) is confirmed before it is fixed or quoted.
+- A measurement report is a snapshot. When the behavior changes, I measure again and keep the old number as history.
+- A squash merge keeps the trailers of its commits. A signed squash commit cannot be changed without losing its signature.
+- Help from a tool is better stated openly. What counts afterwards is that I can explain every decision without the notes.
+
+**Takeaway**
+
+An audit of `b26030a` found 33 numbered findings, and #338 corrects them in one squash of 29 commits (91 files). CI caught two failures that my local run could not: a test that pinned a replay the patch removed, and a namespace without the new defaults. The drill measures 0 replays now. What is not shown: the real Flink alert in a failure, the hard kill of the materializer, evidence outside one laptop, and the fix for the empty window (D5).
+
+---
+
 ## December 29, 2026
 
 **FeatureForge | Release 1.1.0 and the First Measurement of the Embedding Endpoint on Cassandra**

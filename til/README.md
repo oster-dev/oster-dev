@@ -7,6 +7,95 @@ TIL Started: April 13, 2026
 
 ---
 
+## January 1, 2027
+
+**FeatureForge | A Late Firing No Longer Closes a Key Twice, and the Option Is Switched On Through a Savepoint**
+
+Four PRs merged on January 1 (#350 to #353). CI is green. #350 pins the gap of ADR-034 with a strict xfail and adds the closing-record builder, and #351 adds the job option `--close-empty-windows`. The last two close two holes in it: #352 fixes a late firing that made the operator close a key a second time with a wrong 0, and #353 tests what the release never tested, switching the option on for a job that runs without it by restoring a savepoint. The second test found that the restore only works with `--allowNonRestoredState`, and the ADR now says so.
+
+**Commits Merged**
+
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #350 | `c2912a9` | green | test: pin the D5 gap with a strict xfail and add the closing-record builder (ADR-034) |
+| #351 | `ac1c1f8` | green | feat: close empty windows with --close-empty-windows (ADR-034) |
+| #352 | `db26ed8` | green | fix: a late firing after a closing record no longer closes the key again (ADR-034) |
+| #353 | `04b953d` | green | test: switch --close-empty-windows on from a savepoint (ADR-034) |
+
+**The Question and the Method**
+
+- What does an empty window do to a feature? Serving keeps the last non-zero value until `online.ttl` expires (2 h for the play counts), while event-time training computes 0. The option publishes a closing record with the empty values for the first window after the last one with events. It is off by default, and only for specs without `events_seen`.
+- #352: a play at 10:00 is closed correctly at 11:00, and the operator clears its state. At watermark 11:05 a late play from 09:45 arrives, and Flink fires the windows that still live and contain it again (ends 10:36 to 10:44). The operator no longer knows that it closed the key, sees a new burst and closes it again at 10:45 with `play_count` 0. The right value is 1, because the play of 10:00 lies in that window.
+- The fix: `CloseEmptyWindows` remembers the time of its last closing record (`closed_until`), passes on records up to that time and does not open a burst for them. A timer at `closed_until` plus the allowed lateness clears the value again, because PyFlink 1.20 does not expire state by TTL (FLINK-34625). `run_scenario` takes `settle`, so the consumer keeps reading after the expected windows have arrived.
+- The new test failed without the fix: every record with 0 other than the closing record is wrong, because every other window holds an event. The contract does not change, because the wrong record was older than the latest closing record and the store rejected it.
+- #353: run the generic job without the option, stop it with a savepoint and start it again with the option. Three keys. The active key has an event at 11:30 before the savepoint, and after it a redelivery of that event and a correction in the same window. The stale key has an event at 09:00, so all of its windows fired before the savepoint. A third user moves the watermark.
+- The test asserts three things: the noon window is 2 (the redelivery does not count, the correction does), the active key gets one closing record at 12:30 with `play_count` 0, and the stale key gets none.
+
+**What the Tests Showed**
+
+| Run | Result |
+|---|---|
+| New late-firing test on the old operator | 1 failed, 4 deselected in 44.73 s: `records with 0 for windows that hold an event: ['2026-01-01T10:45:00Z']` |
+| Closing-record and late-firing tests with the fix | 3 passed |
+| `test_generic_job_partitions.py` with the fix | 5 passed in 122.7 s |
+| Unit suite | 2242 passed, 3 skipped in 89.6 s |
+| Restore without the flag | fails: `Cannot map checkpoint/savepoint state for operator f24f674d4ba1e2b8c7fb897708fadee9 to the new program` |
+| Restore with `--allowNonRestoredState` | 2 passed in 45.87 s |
+
+| Case after the restore | Result |
+|---|---|
+| Noon window of the active key | 2 (original once, correction once) |
+| Closing record of the active key | one, at 12:30, `play_count` 0 |
+| Closing record of the stale key | none |
+| State skipped by Flink | 3 operators without a `uid` (`f24f674d…`, `1fbfc24c…`, `8d805f04…`) |
+
+- The Kafka sinks have no `uid`, and the new operator sits between the window and the feature sink. The restore therefore fails without the flag. The dedupe, window and closing operators have a `uid` and keep their state.
+- Both sinks use `AT_LEAST_ONCE` (`jobs/feature_from_spec.py:205`). So we expect that nothing is lost in the skipped state, but the test does not show what it holds.
+- A key that fires no window after the restore is unknown to the new operator and gets no closing record. The test pins this, and the ADR names it as a limit.
+
+**Tools and Tests**
+
+- #352: 3 files, 69 insertions and 6 deletions: the operator, the test, ADR-034. The unit suite is unchanged at 2242 passed and 3 skipped, because the fix has no unit test.
+- #353: 4 files, 229 insertions and 6 deletions. The test file grew by 211 lines: `submit` takes `extra_arguments` and `allow_non_restored`, `read_until` collects every record up to a match and keeps reading for a few seconds, and there is one new test. ADR-034 has a new section "Enabling the option on a running job", its savepoint bullet and test list are updated, and STATUS names the flag and the limit. `reports/` is in `.gitignore`.
+- Locally: `ruff check`, `ruff format --check` and `mypy` clean (99 source files).
+- Not covered by a test: switching the option off again from a savepoint of a job with it, a savepoint of a previous image, and what the three skipped states hold.
+- After the merge: `main` is at `04b953d`, the remote branches are gone, both local branches are deleted with `git branch -D` (a squash merge is not seen by `-d`), `docker ps` is empty and `git status` is clean.
+
+**What Went Wrong**
+
+- The output of the red phase of #352 was gone from the terminal. I rebuilt it: the operator from `f3f2de0~1` with the new test failed in 44.73 s with the expected message, and the PR text got the real line instead of a sentence about it.
+- `mypy` on one file reported an untyped import, and the unchanged template file showed four errors. CI runs `mypy` without arguments, and that run found no issues.
+- The restore test failed at the second submit. I put a fixed `uid` on the feature sink and the run still failed at the second submit. That `uid` would also have made every existing savepoint unusable once, even with the option off, so I dropped it and used the flag.
+- A draft of the ADR said that the state of the source is restored. The test does not show that. A source that read again from the start would be hidden by the dedupe state. I removed the claim.
+- My first chain of commands would have committed half-edited documents if one replacement had failed, because the Python block was not part of the `&&` chain. I split it: run the replacements, read the diff, then commit.
+- `git branch -d` refused after both squash merges ("not fully merged"). An empty `git diff main <branch> --stat` showed that the content was on `main`, and then `-D` was safe.
+
+**What I Deliberately Skipped**
+
+- A `uid` on the sinks, which needs a migration note for existing savepoints. The decision is not taken here.
+- Switching the option off again from a savepoint of a job with it.
+- What the three skipped states hold, for example with an exactly-once sink.
+- A Flink test for a late event in the empty window itself and for an idle topic.
+- A decision for `window_replace` specs, which need `events_seen >= 1`.
+- Whether the shipped deployment runs its specs with the option.
+
+**What I Understood**
+
+- A test is only proof if I have seen it fail with the expected message. When the output is gone, I run the test again against the parent version of the file.
+- An operator that remembers something about a key needs a timer to forget it, when the framework has no state TTL. Otherwise the state grows with every key.
+- Flink generates the id of an operator without a `uid`. Adding an operator can move the ids of the operators after it, and then the restore fails with "Cannot map checkpoint/savepoint state".
+- `--allowNonRestoredState` skips state without a word. It is only safe with a test that checks what matters (here the dedupe and window state) and with the `Skipping savepoint state` lines of the JobManager log, which name the skipped operators.
+- A `uid` that is new in a later version does not match the generated id in an older savepoint. It helps the users who switch the option on and costs all the others a one-time flag.
+- A claim in a document must be one that a test shows. What only follows from the code goes in as "we expect".
+- `mypy` on one file is not what CI does. Run the command as CI runs it.
+- A squash merge leaves no merged branch for Git. An empty diff against `main` is the proof, and then `-D` is safe.
+
+**Takeaway**
+
+Closing records now survive a late firing: the operator remembers its last closing time and clears it after the allowed lateness, and the wrong 0 at 10:45 is gone. The option can be switched on for a running job through a savepoint with `--allowNonRestoredState`. The dedupe and window state survive (noon window 2), the active key gets its closing record at 12:30, and a key without a window after the restore gets none. What is not shown: what the three skipped states hold, switching the option off again, and a savepoint of a previous image.
+
+---
+
 ## December 31, 2026
 
 **FeatureForge | Verifying the Locked Stack After the Audit Patch**
@@ -19,10 +108,10 @@ It was a tiring and exciting year. The roadmap, the experiences and the challeng
 
 **Commits Merged**
 
-| Commit | State | Message |
-|---|---|---|
-| `89334ef` | `main` before the report | the state that I verified |
-| `758982b` | `main` after the merge | docs: verification of the locked stack on 2026-12-31 |
+| PR | Commit | CI | Message |
+|---|---|---|---|
+| #348 | `89334ef` | green | ci: Dependabot ignores prometheus-client 0.25 and above and the images that Compose builds (`main` before the report, the state that I verified) |
+| #349 | `758982b` | green | docs: verification of the locked stack on 2026-12-31 (`main` after the merge) |
 
 The report is `docs/verification/2026-12-31-stack-verification.md`: one file, 56 lines, no code change.
 

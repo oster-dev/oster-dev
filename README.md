@@ -94,13 +94,13 @@ Here is what works today, and which test or document proves it:
 | Measured latency and the saturation point on one laptop | [`docs/benchmarks.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks.md) |
 | `validate-spec` and `test-spec` with clear exit codes, no Docker needed | `test_cli_validate_spec.py`, `test_cli_test_spec.py` |
 | Every aggregation of the spec language (count, sum, avg, min, max, ratio, `last_k`, `approx_distinct`) in Flink and Spark, and composite entity keys on the streaming path | [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md), ADR-017, ADR-022 |
-| Alert rules with runbooks, and recovery and overload drills with a report each (JobManager loss, TaskManager loss, Kafka outage, Redis and Cassandra stopped, overload) | [`docs/drills/`](https://github.com/oster-dev/featureforge/tree/main/docs/drills) |
+| 25 alert rules with runbooks, and recovery and overload drills with a report each (JobManager loss, TaskManager loss, Kafka outage, Redis and Cassandra stopped, overload) | [`docs/drills/`](https://github.com/oster-dev/featureforge/tree/main/docs/drills) |
 | An ML workflow from a training dataset to a registered model, with MLflow tracking and the lineage of the dataset | ADR-018, `tests/integration/test_ml_staging.py` |
 | The Spark history join and backfill measured up to 50 million rows. A reformulated join takes 9.6 s instead of 36.5 s at 1,000 versions per entity (it is slower at 20) | [`docs/benchmarks-history-join.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks-history-join.md) |
 | Embeddings from spec to serving, on Redis or Cassandra, with a status per vector | [`docs/benchmarks-embeddings.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks-embeddings.md) |
 | Exact similarity search on Redis, with an alert, a runbook and an overload drill | [`docs/drills/`](https://github.com/oster-dev/featureforge/tree/main/docs/drills) |
 
-**What it does not claim:** it runs locally on synthetic data, so I have no production numbers. The CLI path of `backfill-spec` is not measured at scale, Cassandra and `published_as_of` support one entity key, similarity search and the embedding materializer work with Redis only, and the Kafka sinks are at-least-once, so I don't claim exactly-once. One known gap: a window that empties keeps its old counter online, while training computes 0.
+**What it does not claim:** it runs locally on synthetic data, so I have no production numbers. The CLI path of `backfill-spec` is not measured at scale, Cassandra and `published_as_of` support one entity key, similarity search and the embedding materializer work with Redis only, and the Kafka sinks are at-least-once, so I don't claim exactly-once. One known gap: an empty window publishes no record, so serving keeps the last value until `online.ttl` expires, while event-time training computes 0, or null for a ratio.
 
 <details>
 <summary><b>Full architecture diagram</b></summary>
@@ -131,20 +131,20 @@ flowchart LR
 
 </details>
 
-### What 1.1.0 covers
+### What is covered today
 
 The state of each area follows [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md).
 
 | What | State | Note |
 | :-- | :-- | :-- |
 | Streaming core (Kafka, Flink, Redis) | ✅ Delivered | One generic job, event time, late corrections, replay, dedupe |
-| Recovery | ✅ Delivered | Eleven drill reports (recovery and overload), including the loss of the JobManager |
+| Recovery | ✅ Delivered | Eleven recovery drills with a report each, including the loss of the JobManager; after that loss the job is submitted again by hand |
 | Online stores and feature serving | ✅ Delivered | Redis and Cassandra behind one contract, measured on one laptop, one process |
 | Spec catalog | ✅ Delivered | Read-only catalog over feature and label specs (ADR-023) |
 | Declarative specs and generic job | 🔶 Delivered, open items | Every aggregation of the spec language; composite keys on Flink and Redis, not on Cassandra |
 | History, labels and training datasets | 🔶 Delivered, open items | Two modes, pinned snapshots, table maintenance; composite keys in `published_as_of` are open |
 | Embeddings | 🔶 Delivered, open items | Spec, Redis and Cassandra serving, history, materializer; similarity search on Redis only |
-| Operations | 🔶 Delivered, open items | Alert rules with runbooks, Alertmanager to a webhook sink, a 48 h soak of the whole stack (no restart, no error); evidence from one laptop only |
+| Operations | 🔶 Delivered, open items | 25 alert rules with runbooks, Alertmanager to a webhook sink and an optional Slack channel, a 48 h soak of the whole stack; evidence from one laptop only |
 | ML workflow | 🔶 Delivered, open items | Metaflow and MLflow on a local staging stack, simulated events; promotion, rollback and AWS are open |
 
 ---

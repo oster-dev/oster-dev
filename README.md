@@ -3,14 +3,14 @@
 </p>
 
 <p align="center">
-  <b>I write down what I learn, every day. I built FeatureForge, a feature platform on Flink, Kafka, Redis, Cassandra and Iceberg. v1.0.0 is released.</b><br>
+  <b>I write down what I learn, every day. I built FeatureForge, a feature platform on Flink, Kafka, Redis, Cassandra and Iceberg. v1.1.0 is released.</b><br>
   Open to work in feature infrastructure and ML platforms.
 </p>
 
 <p align="center">
   <a href="./til/README.md"><img src="https://img.shields.io/badge/📓_Today_I_Learned-Daily_log-E50914?style=for-the-badge" /></a>
   <a href="https://github.com/oster-dev/featureforge"><img src="https://img.shields.io/badge/🚀_FeatureForge-Main_project-1a1a1a?style=for-the-badge" /></a>
-  <a href="https://github.com/oster-dev/featureforge/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/📦_Release-v1.0.0-1a1a1a?style=for-the-badge" /></a>
+  <a href="https://github.com/oster-dev/featureforge/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/📦_Release-v1.1.0-1a1a1a?style=for-the-badge" /></a>
   <a href="#the-roadmap"><img src="https://img.shields.io/badge/🗺️_Roadmap-8_months-222?style=for-the-badge" /></a>
   <a href="mailto:ostermann.dev@gmail.com"><img src="https://img.shields.io/badge/✉️_Contact-D14836?style=for-the-badge" /></a>
 </p>
@@ -56,7 +56,7 @@ Eight months, April to December 13, 2026. I planned it at the start and track it
 | 7 · Oct | FeatureForge streaming | Generic spec-driven Flink job, recovery tests | ✅ [Review](./monthly-updates/month-07.md) |
 | 8 · Nov/Dec | FeatureForge spec platform, ML workflow, release | FeatureForge v1.0.0 released on December 13 | ✅ [Review](./monthly-updates/month-08.md) |
 
-**Next:** fine work on FeatureForge and the applications. The release notes and [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md) list what 1.0.0 proves and what it does not.
+**Next:** fine work on FeatureForge and the applications. The release notes and [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md) list what FeatureForge proves and what it does not.
 
 ---
 
@@ -64,7 +64,7 @@ Eight months, April to December 13, 2026. I planned it at the start and track it
 
 **[FeatureForge](https://github.com/oster-dev/featureforge)** is my main project. You describe a feature in a YAML file. The platform computes it from a Kafka stream with Flink, writes it to Redis or Cassandra, serves it through a service that returns a status for every value, and builds point-in-time training data from an Iceberg history. It runs on my laptop with Docker Compose and synthetic data, so it's a local build and not a production system.
 
-Version 1.0.0 was released on December 13, 2026 ([release notes](https://github.com/oster-dev/featureforge/releases/tag/v1.0.0)).
+Version 1.0.0 was released on December 13, 2026. Version [1.1.0](https://github.com/oster-dev/featureforge/releases/tag/v1.1.0) followed on December 29 and added embeddings.
 
 <p align="center">
   <img src="./assets/pipeline.svg" alt="FeatureForge data flow: a YAML spec drives a generic Flink job. Kafka events pass a validation job, the Flink job and a materializer into Redis or Cassandra, and a feature service reads them. Iceberg tables hold the event facts and the publication history, and a Spark dataset builder writes training datasets." width="100%" />
@@ -94,11 +94,13 @@ Here is what works today, and which test or document proves it:
 | Measured latency and the saturation point on one laptop | [`docs/benchmarks.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks.md) |
 | `validate-spec` and `test-spec` with clear exit codes, no Docker needed | `test_cli_validate_spec.py`, `test_cli_test_spec.py` |
 | Every aggregation of the spec language (count, sum, avg, min, max, ratio, `last_k`, `approx_distinct`) in Flink and Spark, and composite entity keys on the streaming path | [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md), ADR-017, ADR-022 |
-| Alert rules with runbooks and recovery drills with a report each (JobManager loss, TaskManager loss, Kafka outage, Redis and Cassandra stopped) | [`docs/drills/`](https://github.com/oster-dev/featureforge/tree/main/docs/drills) |
+| Alert rules with runbooks, and recovery and overload drills with a report each (JobManager loss, TaskManager loss, Kafka outage, Redis and Cassandra stopped, overload) | [`docs/drills/`](https://github.com/oster-dev/featureforge/tree/main/docs/drills) |
 | An ML workflow from a training dataset to a registered model, with MLflow tracking and the lineage of the dataset | ADR-018, `tests/integration/test_ml_staging.py` |
-| The Spark history join and backfill measured up to 50 million rows | [`docs/benchmarks-history-join.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks-history-join.md) |
+| The Spark history join and backfill measured up to 50 million rows. A reformulated join takes 9.6 s instead of 36.5 s at 1,000 versions per entity (it is slower at 20) | [`docs/benchmarks-history-join.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks-history-join.md) |
+| Embeddings from spec to serving, on Redis or Cassandra, with a status per vector | [`docs/benchmarks-embeddings.md`](https://github.com/oster-dev/featureforge/blob/main/docs/benchmarks-embeddings.md) |
+| Exact similarity search on Redis, with an alert, a runbook and an overload drill | [`docs/drills/`](https://github.com/oster-dev/featureforge/tree/main/docs/drills) |
 
-**What it does not claim:** it runs locally on synthetic data, so I have no production numbers. The CLI path of `backfill-spec` is not measured at scale, Cassandra and `published_as_of` support one entity key, the query plan of the history join was not examined, and the Kafka sinks are at-least-once, so I don't claim exactly-once.
+**What it does not claim:** it runs locally on synthetic data, so I have no production numbers. The CLI path of `backfill-spec` is not measured at scale, Cassandra and `published_as_of` support one entity key, similarity search and the embedding materializer work with Redis only, and the Kafka sinks are at-least-once, so I don't claim exactly-once. One known gap: a window that empties keeps its old counter online, while training computes 0.
 
 <details>
 <summary><b>Full architecture diagram</b></summary>
@@ -129,21 +131,22 @@ flowchart LR
 
 </details>
 
-### What 1.0.0 covers
+### What 1.1.0 covers
 
 The state of each area follows [`STATUS.md`](https://github.com/oster-dev/featureforge/blob/main/STATUS.md).
 
 | What | State | Note |
 | :-- | :-- | :-- |
 | Streaming core (Kafka, Flink, Redis) | ✅ Delivered | One generic job, event time, late corrections, replay, dedupe |
-| Recovery | ✅ Delivered | Seven drills with a report each, including the loss of the JobManager |
+| Recovery | ✅ Delivered | Eleven drill reports (recovery and overload), including the loss of the JobManager |
 | Online stores and feature serving | ✅ Delivered | Redis and Cassandra behind one contract, measured on one laptop, one process |
 | Spec catalog | ✅ Delivered | Read-only catalog over feature and label specs (ADR-023) |
 | Declarative specs and generic job | 🔶 Delivered, open items | Every aggregation of the spec language; composite keys on Flink and Redis, not on Cassandra |
 | History, labels and training datasets | 🔶 Delivered, open items | Two modes, pinned snapshots, table maintenance; composite keys in `published_as_of` are open |
-| Operations | 🔶 Delivered, open items | 14 alert rules with runbooks, Alertmanager to a webhook sink, a 30 h soak of the Flink job; no soak of the whole stack |
+| Embeddings | 🔶 Delivered, open items | Spec, Redis and Cassandra serving, history, materializer; similarity search on Redis only |
+| Operations | 🔶 Delivered, open items | Alert rules with runbooks, Alertmanager to a webhook sink, a 48 h soak of the whole stack (no restart, no error); evidence from one laptop only |
 | ML workflow | 🔶 Delivered, open items | Metaflow and MLflow on a local staging stack, simulated events; promotion, rollback and AWS are open |
-| Embeddings | ⏳ Planned | Not started |
+
 ---
 
 ## Tools I use
